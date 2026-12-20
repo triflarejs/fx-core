@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    // The published package omits src/, so embed sources for usable stack traces.
+    "inlineSources": true,
+    // Declaration maps would point at src/ files the package does not ship.
+    "declarationMap": false
+  },
+  "include": ["src/**/*.ts"]
+}

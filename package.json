@@ -1,0 +1,58 @@
+{
+  "name": "{{name}}",
+  "version": "0.0.0",
+  "description": "{{description}}",
+  "keywords": [
+    "typescript",
+    "node",
+    "library",
+    "esm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "{{repo_url}}.git"
+  },
+  "license": "Apache-2.0",
+  "author": "Triflare",
+  "type": "module",
+  "engines": {
+    "node": ">=26.13.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run check && npm test && npm run build",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "rs test",
+    "lint": "rs lint",
+    "format": "rs fmt",
+    "format:check": "rs fmt --check",
+    "check": "rs check --type-check"
+  },
+  "devDependencies": {
+    "@semantic-release/changelog": "^8.0.0",
+    "@semantic-release/git": "^12.0.0",
+    "@semantic-release/github": "^13.0.0",
+    "@types/node": "^26.6.12",
+    "rstack": "^0.10.2",
+    "semantic-release": "^26.0.2",
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@rstackjs/cli-win32-ia32-msvc": "0.10.2"
+  }
+}

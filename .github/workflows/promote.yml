@@ -1,0 +1,100 @@
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Channel to promote from (alpha becomes beta, beta becomes latest)
+        required: true
+        type: choice
+        default: alpha
+        options:
+          - alpha
+          - beta
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target channel
+        id: resolve
+        env:
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -euo pipefail
+          case "$SOURCE" in
+            alpha) target=beta ;;
+            beta) target=latest ;;
+            *)
+              echo "::error::Unknown source channel '$SOURCE'; expected alpha or beta."
+              exit 1
+              ;;
+          esac
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "Promoting $SOURCE -> $target"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Configure git identity
+        run: |-
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Merge source into target
+        id: merge
+        env:
+          SOURCE: ${{ inputs.source }}
+          TARGET: ${{ steps.resolve.outputs.target }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/*:refs/remotes/origin/*"
+          helper="$(mktemp --suffix=.mjs)"
+
+          for ref in HEAD origin/alpha origin/beta origin/latest; do
+            if git show "$ref:scripts/merge-changelog.mjs" > "$helper" 2>/dev/null; then
+              break
+            fi
+          done
+          test -s "$helper" || { echo "::error::scripts/merge-changelog.mjs is missing from every channel."; exit 1; }
+
+          git checkout -B "$TARGET" "origin/$TARGET"
+
+          if git merge-base --is-ancestor "origin/$SOURCE" "$TARGET"; then
+            echo "::notice::$TARGET already contains every commit from $SOURCE; nothing to promote."
+            echo "promoted=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git show "origin/$TARGET:CHANGELOG.md" > "/tmp/changelog-$TARGET.md" || true
+
+          git merge --no-ff --no-commit --allow-unrelated-histories \
+            --strategy-option theirs "origin/$SOURCE"
+
+          node "$helper" --file CHANGELOG.md --extra "/tmp/changelog-$TARGET.md"
+          git add CHANGELOG.md
+          git commit --message "chore: promote $SOURCE to $TARGET"
+
+          echo "promoted=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::$TARGET now contains $SOURCE"
+
+      - name: Push target channel
+        if: steps.merge.outputs.promoted == 'true'
+        env:
+          TARGET: ${{ steps.resolve.outputs.target }}
+        run: git push origin "$TARGET"
