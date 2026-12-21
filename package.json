@@ -1,16 +1,17 @@
 {
-  "name": "{{name}}",
-  "version": "0.0.0",
-  "description": "{{description}}",
+  "name": "@triflarejs/fx-core",
+  "version": "1.0.0-beta.1",
+  "description": "The core engine of Triflare Fx, the text-to-PenguinMod compiler.",
   "keywords": [
-    "typescript",
-    "node",
-    "library",
-    "esm"
+    "triflare",
+    "fx",
+    "penguinmod",
+    "scratch",
+    "compiler"
   ],
   "repository": {
     "type": "git",
-    "url": "{{repo_url}}.git"
+    "url": "git+https://github.com/triflarejs/fx-core.git"
   },
   "license": "Apache-2.0",
   "author": "Triflare",
@@ -29,30 +30,59 @@
   },
   "files": [
     "dist",
+    "vendor/pm-vm-dist",
+    "vendor/browser",
+    "product.yaml",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "npm run build:product && npm run build:features && tsc -p tsconfig.build.json",
+    "build:product": "node scripts/build-product.js",
+    "build:features": "node scripts/build-features.js",
+    "build:builtin": "node scripts/build-builtin-catalog.mjs",
+    "build:browser": "node scripts/build-browser.js",
     "prepublishOnly": "npm run check && npm test && npm run build",
+    "test": "npm run build && npm run check:pure && rs test",
+    "test:browser": "npm run build && npm run build:browser && node test/browser/run.mjs",
+    "test:watch": "rs test watch",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "rs test",
     "lint": "rs lint",
     "format": "rs fmt",
     "format:check": "rs fmt --check",
-    "check": "rs check --type-check"
+    "check": "npm run check:pure && rs check --type-check",
+    "check:pure": "node scripts/check-pure.js"
+  },
+  "dependencies": {
+    "@triflarejs/libproduct": "^1.0.0",
+    "js-yaml": "^5.6.1",
+    "jszip": "^3.10.2",
+    "quickjs-emscripten": "^0.32.0"
   },
   "devDependencies": {
+    "@rspack/core": "^2.3.7",
     "@semantic-release/changelog": "^8.0.0",
+    "@semantic-release/exec": "^8.0.1",
     "@semantic-release/git": "^12.0.0",
-    "@semantic-release/github": "^13.0.0",
+    "@semantic-release/github": "^13.0.2",
     "@types/node": "^26.6.12",
+    "conventional-changelog-conventionalcommits": "^10.4.2",
+    "playwright": "^1.66.1",
     "rstack": "^0.10.2",
-    "semantic-release": "^26.0.2",
-    "typescript": "^7.0.2"
+    "semantic-release": "^26.0.3",
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "@rstackjs/cli-win32-ia32-msvc": "0.10.2"
+  },
+  "imports": {
+    "#fx-runtime": {
+      "types": "./dist/runtime-select.d.ts",
+      "node": "./dist/runtime/node/index.js",
+      "browser": "./dist/runtime/web/index.js",
+      "default": "./dist/runtime/web/index.js"
+    }
   }
 }
