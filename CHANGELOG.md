@@ -1,3 +1,9 @@
+## 1.0.0-beta.1 (2026-12-21)
+
+### Features
+
+* initialize fx-core ([11a0c50](https://github.com/triflarejs/fx-core/commit/11a0c50d70edcd7a8ca06f413893aed0e0cbe74e3bea764111c66c19725b9c81))
+
 ## 1.0.0-alpha.1 (2026-12-21)
 
 ### Features
