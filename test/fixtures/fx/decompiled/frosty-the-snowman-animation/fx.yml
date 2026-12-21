@@ -1,0 +1,12 @@
+project:
+  name: "⛄️ Frosty The Snowman // Complete MAP =3 ⛄️" # Scratch project ID611000000, thanks to https://scratch.mit.edu/users/babe_ri400
+  fps: 60
+  width: 480
+  height: 360
+  turbo: false
+  interpolation: true
+fx:
+  features:
+    partialSprites: false
+package:
+  target: html

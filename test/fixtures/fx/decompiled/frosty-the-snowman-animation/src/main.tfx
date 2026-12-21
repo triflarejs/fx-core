@@ -1,0 +1,1798 @@
+costumes: {
+        "1": "../assets/cd21514d0531fdffb22204e0ec5ed84a.svg",
+        "2": "../assets/af08b00e01a9074791cfa769318df270.svg",
+        "3": "../assets/85d7bdc76fe4df6310ab0f69d3664a0d.svg",
+        "4": "../assets/20ff57a12cfc1feb8bcc617f909d8be3.svg",
+        "5": "../assets/89164d4249d7de06c36bcee64e481cf0.svg"
+};
+
+sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav",
+        "Part 7": "../assets/44edbd330571179673d1547215d14bca.wav",
+        "Part 7 (2)": "../assets/126f1f59717eee2a90db393ceab28eca.wav",
+        "Part 8": "../assets/e3eb84d727ba0a5b8bdc2b6df18c864e.wav",
+        "Part 8(2)": "../assets/4c3b36098149c6be3993bb68388febeb.wav"
+};
+
+let myvariable = 0;
+
+let word_ = 7;
+
+let Milestone = "611000000";
+
+let topprize = "1000000";
+
+let Projecturl = "611000000";
+
+let Differences = 0;
+
+let pointsawarded = 0;
+
+let Part = 0;
+
+when greenFlag {
+    looks.switchBackdrop("1");
+}
+
+when broadcast("Part 4") {
+    looks.switchBackdrop("2");
+}
+
+when broadcast("Part 4a") {
+    looks.switchBackdrop("3");
+}
+
+when broadcast("Part 5") {
+    looks.switchBackdrop("1");
+}
+
+when broadcast("Part 7") {
+    looks.switchBackdrop("4");
+}
+
+when broadcast("Part 8") {
+    looks.switchBackdrop("1");
+}
+
+when broadcast("Part 7") {
+    sound.playUntilDone("Part 7");
+    events.broadcast("Part 8");
+}
+
+when broadcast("Part 8") {
+    sound.playUntilDone("Part 8");
+    events.broadcast("Part 9");
+}
+
+when broadcast("Part 15") {
+    looks.switchBackdrop("5");
+}
+
+when broadcast("Part 16") {
+    looks.switchBackdrop("1");
+}
+
+sprite "Intro" {
+    costumes: {
+        Backdrop: "../assets/d58989ef41e00dcbbad27122a8b682f1.svg",
+        Backdrop2: "../assets/6fb1bb6d35109d938ed892c12e43ac51.svg",
+        Snowman: "../assets/839c3f1066d29297febd582ce2177569.svg",
+        Snowman2: "../assets/c42b48a0c59812ee009f85f0830180e2.svg",
+        Snowman3: "../assets/85ac371b0a2209e3b6faea87a4d8baa4.svg",
+        Snowman4: "../assets/1a53a7aa8360a33d8b1f057272d25fc0.svg",
+        Snowman6: "../assets/4e04993c5fe28aa4adfce566b7541de2.svg",
+        Snowman5: "../assets/48f7669a2404ac5818684609d26cbaf3.svg",
+        Snowman7: "../assets/d965fc93b3049b0c43477492fdc29e63.svg"
+    };
+
+    sounds: {
+        Intro: "../assets/d8a83506a2a52a4e0fa21f1d31f06df3.wav",
+        "Intro(2)": "../assets/464741ee09f9851a1ac3a0f764612395.wav",
+        "Intro(2)2": "../assets/464741ee09f9851a1ac3a0f764612395.wav",
+        "Intro(2)3": "../assets/464741ee09f9851a1ac3a0f764612395.wav",
+        "Intro(2)4": "../assets/464741ee09f9851a1ac3a0f764612395.wav",
+        "Intro(2)5": "../assets/464741ee09f9851a1ac3a0f764612395.wav",
+        "Intro(2)6": "../assets/464741ee09f9851a1ac3a0f764612395.wav",
+        "Intro(2)7": "../assets/464741ee09f9851a1ac3a0f764612395.wav"
+    };
+
+    layer: 4;
+
+    visible: false;
+
+    size: 89.00778914734671;
+
+    costume: "Snowman7";
+
+    when greenFlag {
+        looks.show();
+        looks.setEffect("GHOST", 0);
+        looks.setEffect("BRIGHTNESS", 0);
+        looks.switchCostume("costume1");
+        looks.setSize(100);
+        looks.switchCostume("Backdrop2");
+        sound.play("Intro");
+        control.wait(2.02);
+        looks.nextCostume();
+        repeat (5) {
+            control.wait(0.02);
+            looks.nextCostume();
+        }
+        control.wait(1.6);
+        looks.nextCostume();
+        control.wait(2);
+        repeat (8) {
+            looks.changeEffect("BRIGHTNESS", -12.5);
+            control.wait(0.02);
+        }
+        control.wait(1.49);
+        events.broadcast("Part 1");
+        repeat (6) {
+            looks.changeEffect("GHOST", 16.666666);
+            control.wait(0.02);
+        }
+        looks.hide();
+        looks.setEffect("BRIGHTNESS", 0);
+    }
+}
+
+sprite "1" {
+    costumes: {
+        costume1: "../assets/4bf13cb1f8f17513f64fdc04162733b7.svg",
+        costume2: "../assets/6ea3146325382da25228d7e1f9d89f73.svg",
+        costume3: "../assets/f089d0effd9edec75271a931a0d29d49.svg",
+        costume4: "../assets/09b43f20b364f7b7fecd6772c955f858.svg",
+        costume5: "../assets/b4ac374a0ee866938e2b5cfb1bca8b53.svg",
+        costume6: "../assets/bdb91649ae5c648f6a1ad41332d774dd.svg",
+        costume7: "../assets/bc17b348d064c767c1e3137521f68f19.svg",
+        costume8: "../assets/17472c9d95e6057e70137f371469b6d9.svg",
+        costume9: "../assets/ce906e6c37b3df22099b7accc49186d0.svg",
+        costume10: "../assets/615a3f0011a7aa507d72807bffe6fd73.svg",
+        costume11: "../assets/2d924207b0b3ec6883ac5e3d71d6c6fa.svg",
+        costume12: "../assets/d6b876e009c384329457daf71d69f93e.svg",
+        costume13: "../assets/068f454f6f708269fe2f36dcfcf42ff3.svg",
+        costume14: "../assets/3b849a7f121b2ab2c07c129ee43cff1e.svg",
+        costume15: "../assets/5e917c55e27e0787772e91b554fff81f.svg",
+        costume16: "../assets/3681108b3a80a0047a69e02aa8055948.svg",
+        costume17: "../assets/948faf8226c87e70815eef99c8fb79ca.svg",
+        costume18: "../assets/319bbe39ec5943eba21d4e03def395de.svg",
+        costume19: "../assets/0b3bd74d89a458fc837f0a16063ea3aa.svg",
+        costume20: "../assets/44f73e371025723dbbc764039eb2cbc1.svg",
+        costume21: "../assets/8e4b82fd8d55c762ba3f9d1c46357847.svg",
+        costume22: "../assets/696f012c878507c6a343c7742b723bd0.svg",
+        costume23: "../assets/e7629cab24a5546d7508520844b55322.svg",
+        costume24: "../assets/0bcd1f7cdbc04c7801ad44cfe0e2f196.svg",
+        costume25: "../assets/ce905a599ad203cadf89f9f801811cd2.svg",
+        costume26: "../assets/1112dd32c03d4a2f689f3304ffa2728f.svg",
+        costume27: "../assets/1191d4256e1e53fe6ca5dc2df0e4d90b.svg",
+        costume28: "../assets/b4c919b0a83ad94e2519189a4aa46470.svg",
+        costume29: "../assets/c66721d714dde15618857da3ca239e1e.svg",
+        costume36: "../assets/8d3513a874e9e543e96eb4838dd0a01e.svg",
+        costume30: "../assets/14da09b2104a8c01bfe7c412045ccc90.svg",
+        costume31: "../assets/5bd550b7eaee9c4345ae906afc3b7951.svg",
+        costume37: "../assets/c4b0f22f05c66b27498c236496a6eece.svg",
+        costume32: "../assets/511b0502c8455be3073b212b31c77ca5.svg",
+        costume38: "../assets/8d3513a874e9e543e96eb4838dd0a01e.svg",
+        costume33: "../assets/c66721d714dde15618857da3ca239e1e.svg",
+        costume39: "../assets/5ded09bde738ce895c555ecd7225bc86.svg",
+        costume34: "../assets/37088355081f5be45e9d8bdedf5e50fa.svg",
+        costume35: "../assets/c4b6576a0c3c768a532ca53808bd344e.svg",
+        costume40: "../assets/ad574542d235f1a2b2ee39bdabc4ee10.svg",
+        costume41: "../assets/37088355081f5be45e9d8bdedf5e50fa.svg",
+        costume42: "../assets/5ded09bde738ce895c555ecd7225bc86.svg"
+    };
+
+    sounds: {
+        "Part 1": "../assets/e5a931a89d056d2b45d5bab1e47b5355.wav"
+    };
+
+    layer: 1;
+
+    visible: false;
+
+    costume: "costume42";
+
+    when broadcast("Part 1") {
+        looks.show();
+        looks.switchCostume("costume1");
+        control.wait(.3);
+        repeat (19) {
+            looks.nextCostume();
+            control.wait(.07);
+        }
+        control.wait(.3);
+        repeat (8) {
+            looks.nextCostume();
+            control.wait(.02);
+        }
+        control.wait(.5);
+        repeat (4) {
+            looks.switchCostume("costume29");
+            control.wait(.05);
+            looks.switchCostume("costume36");
+            control.wait(.05);
+            looks.switchCostume("costume30");
+            control.wait(.05);
+            looks.switchCostume("costume31");
+            control.wait(.05);
+            looks.switchCostume("costume37");
+            control.wait(.05);
+            looks.switchCostume("costume32");
+            control.wait(.05);
+            looks.switchCostume("costume38");
+            control.wait(.05);
+            looks.switchCostume("costume33");
+            control.wait(.05);
+            looks.switchCostume("costume39");
+            control.wait(.05);
+            looks.switchCostume("costume34");
+            control.wait(.05);
+            looks.switchCostume("costume35");
+            control.wait(.05);
+            looks.switchCostume("costume40");
+            control.wait(.05);
+            looks.switchCostume("costume41");
+            control.wait(.05);
+            looks.switchCostume("costume42");
+            control.wait(.05);
+        }
+    }
+
+    when broadcast("Part 1") {
+        sound.playUntilDone("Part 1");
+        looks.hide();
+        events.broadcast("Part 2");
+    }
+
+    when greenFlag {
+        looks.goToFrontLayer("back");
+    }
+}
+
+sprite "2" {
+    costumes: {
+        costume1: "../assets/522a0985bb51c603881e93039ed9fb66.svg",
+        costume2: "../assets/a568a493132bb84a4fbfb97dc67b3638.svg",
+        costume3: "../assets/198990dc426a5834424d46bb3abcb9b3.svg",
+        costume4: "../assets/2fe1c6aecdce0ed4121809e7b61fcc6f.svg",
+        costume5: "../assets/100059f4a5d5e9fb26162f1391c9261f.svg"
+    };
+
+    sounds: {
+        "Part 2": "../assets/40e061f129b66456426934096312ce8b.wav"
+    };
+
+    layer: 3;
+
+    x: 5.4117647058823515;
+
+    y: -13.176470588235297;
+
+    costume: "costume2";
+
+    when broadcast("Part 2") {
+        looks.show();
+        looks.switchCostume("costume1");
+        control.wait(2);
+        looks.switchCostume("costume2");
+        control.wait(1);
+        looks.switchCostume("costume3");
+        control.wait(1);
+        looks.switchCostume("costume4");
+        control.wait(1);
+        looks.switchCostume("costume5");
+        control.wait(0.2);
+        looks.switchCostume("costume6");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+
+    when broadcast("Part 2") {
+        sound.playUntilDone("Part 2");
+        looks.hide();
+        events.broadcast("Part 3");
+    }
+}
+
+sprite "3" {
+    costumes: {
+        costume1: "../assets/ef0812e95279d33dd01dafc1e0c2782f.png",
+        costume2: "../assets/6d1417c3e452165d18ad39a71842811b.png",
+        costume4: "../assets/ac68e674d4fbdc237b01a4528a5a3c04.png",
+        costume5: "../assets/5d46e24b579a4c2951611fbfd1620394.png",
+        costume6: "../assets/f504323b2492af3c7babd1f1033efb74.png",
+        costume7: "../assets/f4e6875cff976da163ca8a6ca7a53775.png",
+        costume3: "../assets/8171962c1302257547a6558b5e6c71bc.png",
+        costume8: "../assets/8171962c1302257547a6558b5e6c71bc.png",
+        costume9: "../assets/62286db1e27ab1b0f1e777e995afd75c.png",
+        costume10: "../assets/f94f83bda0895c825f880e5eed3f25ae.png",
+        costume11: "../assets/5d9384a008daf5128d2f23d12f6308c6.png",
+        costume12: "../assets/d8f55ca0d41fd89333de42cb734e1dd0.png",
+        costume13: "../assets/e21fdd7a1e2cefa831acde60cc3f6690.png"
+    };
+
+    sounds: {
+        "Part 3": "../assets/e95259ed87609e6e04515670277b4eec.wav"
+    };
+
+    layer: 5;
+
+    visible: false;
+
+    costume: "costume13";
+
+    when broadcast("Part 3") {
+        looks.show();
+        looks.switchCostume("costume1");
+        control.wait(2);
+        repeat (7) {
+            control.wait(0.1);
+            looks.nextCostume();
+        }
+        control.wait(3);
+        looks.switchCostume("costume9");
+        control.wait(1);
+        looks.switchCostume("costume10");
+        control.wait(2);
+        looks.switchCostume("costume11");
+        control.wait(1);
+        looks.switchCostume("costume12");
+        control.wait(0.1);
+        looks.switchCostume("costume13");
+    }
+
+    when broadcast("Part 3") {
+        sound.playUntilDone("Part 3");
+        looks.hide();
+        events.broadcast("Part 4");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "4a" {
+    costumes: {
+        costume1: "../assets/7998d1ef26bdb6d682c8e79a1fbafec1.svg"
+    };
+
+    sounds: {
+        "Part 4": "../assets/01816a0ce81906abd6bd2b0f931d7c12.wav"
+    };
+
+    layer: 6;
+
+    visible: false;
+
+    x: 5;
+
+    y: 263;
+
+    size: 505.61796308030364;
+
+    when broadcast("Part 4") {
+        looks.show();
+        motion.goToXY(2, 279);
+        motion.glideToXY(3, 5, 263);
+        events.broadcast("Part 4a");
+        looks.hide();
+    }
+
+    when broadcast("Part 4") {
+        sound.playUntilDone("Part 4");
+        events.broadcast("Part 5");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "4b" {
+    costumes: {
+        costume1: "../assets/5b75e719306d2580de84b42800f8027b.svg"
+    };
+
+    layer: 7;
+
+    visible: false;
+
+    x: -166;
+
+    y: -184;
+
+    size: 300;
+
+    direction: 125;
+
+    when greenFlag {
+        looks.hide();
+        motion.pointInDirection(125);
+    }
+
+    when broadcast("Part 4a") {
+        looks.show();
+        repeat (10) {
+            motion.turnLeft(3.5);
+        }
+        repeat (10) {
+            motion.turnLeft(-3.5);
+        }
+        looks.hide();
+    }
+
+    when broadcast("Part 5") {
+        looks.hide();
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "4c" {
+    costumes: {
+        costume1: "../assets/222e77f8ef5b8f321b0d51ad0a972607.svg"
+    };
+
+    layer: 8;
+
+    visible: false;
+
+    x: 52;
+
+    y: -88;
+
+    size: 400;
+
+    when greenFlag {
+        motion.goToXY(52, -88);
+        looks.hide();
+        motion.pointInDirection(90);
+    }
+
+    when broadcast("Part 4a") {
+        looks.show();
+        motion.glideToXY(0.5, 52, 197);
+        events.broadcast("Part 4b");
+    }
+
+    when broadcast("Part 4a") {
+        control.forever {
+            motion.turnRight(15);
+        }
+    }
+
+    when broadcast("Part 4b") {
+        motion.goToXY(-194, -146);
+        motion.glideToXY(1.5, 6, 28);
+        motion.glideToXY(1.5, 225, -186);
+        looks.hide();
+    }
+
+    when broadcast("Part 5") {
+        looks.hide();
+        control.stop("other scripts in sprite");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "5" {
+    costumes: {
+        costume3: "../assets/a8f45039109e2fe116dcefc9c215964e.svg",
+        costume4: "../assets/0c1b3662bf72b89fb8782fb9cd4fedec.svg",
+        costume5: "../assets/1712ad7d021c25affea75ca5113466de.svg",
+        costume6: "../assets/156ca412e30b6b8105e7b0bbbcf34515.svg",
+        costume7: "../assets/4c73c3f0d3522fc9e60e196ed0f1dc99.svg",
+        costume8: "../assets/391d0487949ea7df00f757fff2f34310.svg",
+        costume9: "../assets/3b29cee47f518c7a45cbf9eeb39eefca.svg",
+        costume10: "../assets/aca0bf41ad242cfd9229680fba2b16cf.svg",
+        costume11: "../assets/057f0868fcf1a717e8e8c3fcdf0d06bc.svg",
+        costume12: "../assets/aacf2b7d34429324bedcb489bd023624.svg",
+        costume13: "../assets/3232059da3179b927a99d589f4fab43e.svg",
+        costume14: "../assets/7747e7e88c714e88ae8ae5592e8dc3e9.svg",
+        costume15: "../assets/5fe88f7b079b06d7c94eafd02baba8a8.svg",
+        costume16: "../assets/4bf0d57e8cfadc1d85b8b653f5c536ce.svg",
+        costume17: "../assets/f944da3e3ad70bf09a8e53dc43632d5e.svg",
+        costume18: "../assets/a0b1b9632f7276d3c9281d50e22c5a23.svg",
+        costume19: "../assets/3cd741102f23fcd31940e3132ffc023a.svg",
+        costume20: "../assets/734a96052920cd08549ded1e0430b566.svg",
+        costume21: "../assets/312308004adc2f92404b9f17896071ca.svg",
+        costume22: "../assets/d33f106e71e7228962e026d831e17e06.svg",
+        costume23: "../assets/c87fb1d1f5dada004c3e9c268b8efb67.svg",
+        costume24: "../assets/176bf27709ed8ab807319eb87bd3a426.svg",
+        costume29: "../assets/368c945299c95cca33892cfc30c17548.svg",
+        costume30: "../assets/5fb5809eccd2356202b6d579c0940312.svg",
+        costume25: "../assets/c6ae5005fef8d61e8009c7f855910568.svg",
+        costume26: "../assets/6501aea1106a6e88d9fc82a67fb2e46d.svg",
+        costume27: "../assets/f35904478e34113a63067dfa394c1e3b.svg",
+        costume28: "../assets/66437f96caafa928bf42ddc83ca98575.svg",
+        costume31: "../assets/b8c672285824c639536057ceb0cbfa4d.svg",
+        costume32: "../assets/0f9e5ab898a7483b7e2076a6bfc2e897.svg",
+        costume33: "../assets/2f82bf1cbe0ff1b3c54c984677dc2499.svg",
+        costume34: "../assets/8d4f8cba38b6c38a1f54726f80b80ffe.svg",
+        costume35: "../assets/fbc941203513868b9b2c43d40cb57208.svg",
+        costume36: "../assets/b79bd08d50539f61bb8cd3a48639ebb7.svg",
+        costume37: "../assets/9e7fc16d372f9f285c4708e56eb9e86a.svg",
+        costume38: "../assets/2b5aa13b7e917d1fb55fc2f6608967d2.svg",
+        costume39: "../assets/92f527aaa759ae1da4b91c7dc08c5881.svg",
+        costume40: "../assets/abf8b09cc4a18d17ddfe0480658fda13.svg",
+        costume41: "../assets/bd651c1c1f725c019c51bad22d74f115.svg",
+        costume42: "../assets/72b6028a1660aa3cecf8be9055953cde.svg",
+        costume45: "../assets/1a7bf8fca41bd234cd6ea3515af97dab.svg",
+        costume46: "../assets/4378902e2739f913b139429a8d7fbc72.svg",
+        costume47: "../assets/a45a25489d5a730657771221d4a4ae68.svg",
+        costume48: "../assets/227be0f87975c973c8089740fb154d87.svg"
+    };
+
+    sounds: {
+        "Part 5": "../assets/30c6be67bb58d385332ae721ee30697e.wav"
+    };
+
+    layer: 9;
+
+    visible: false;
+
+    x: -20;
+
+    y: -5;
+
+    rotationStyle: "left-right";
+
+    costume: "costume48";
+
+    when broadcast("Part 5") {
+        motion.goToXY(-20, -5);
+        looks.switchCostume("costume3");
+        motion.pointInDirection(90);
+        motion.setRotationStyle("left-right");
+        control.wait(1.24);
+        repeat (27) {
+            looks.nextCostume();
+            control.wait(0.05);
+        }
+        control.wait(0.5);
+        motion.pointInDirection(-90);
+        looks.switchCostume("costume23");
+        repeat (7) {
+            looks.nextCostume();
+            control.wait(0.05);
+        }
+        control.wait(0.5);
+        motion.pointInDirection(90);
+        looks.switchCostume("costume28");
+        repeat (16) {
+            looks.nextCostume();
+            control.wait(0.04);
+        }
+    }
+
+    when broadcast("Part 5") {
+        looks.show();
+        sound.playUntilDone("Part 5");
+        looks.hide();
+        events.broadcast("Part 6");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "6a" {
+    costumes: {
+        costume1: "../assets/9636d3407c690974f08b9ba3a8102930.png",
+        costume2: "../assets/dbfdfb8041cb15460ce7f12c202478de.png",
+        costume5: "../assets/6dc54a954042c655b205fa07a04e1371.png",
+        costume3: "../assets/9b562ebdb4379c7d481b78851af05ae0.png",
+        costume4: "../assets/63b91bbdd763c0ec9d880f7dfe0067a0.png"
+    };
+
+    sounds: {
+        "Part 6": "../assets/00de0e0be5e1b485fe114b0023832e8a.wav"
+    };
+
+    layer: 10;
+
+    visible: false;
+
+    x: 36;
+
+    y: -7;
+
+    costume: "costume4";
+
+    // unsupported block looks_nextcostume
+
+    when broadcast("Part 6") {
+        looks.show();
+        sound.playUntilDone("Part 6");
+        looks.hide();
+        events.broadcast("Part 7");
+    }
+
+    when broadcast("Part 6") {
+        looks.show();
+        looks.switchCostume("costume1");
+        control.wait(0.48);
+        looks.switchCostume("costume2");
+        control.wait(1.78);
+        looks.switchCostume("costume5");
+        control.wait(1.25);
+        repeat (3) {
+            looks.switchCostume("costume3");
+            control.wait(0.556);
+            looks.switchCostume("costume4");
+            control.wait(0.556);
+        }
+        control.wait(2.78);
+    }
+}
+
+sprite "6b" {
+    costumes: {
+        costume1: "../assets/c94858e93c114e502e181e79e72d3500.png"
+    };
+
+    layer: 2;
+
+    visible: false;
+
+    when broadcast("Part 6") {
+        looks.show();
+    }
+
+    when broadcast("Part 7") {
+        looks.hide();
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "7" {
+    costumes: {
+        costume2: "../assets/a94e655499ac458de5f9a049effcdd45.png",
+        costume9: "../assets/af3957da99d5638c48941a94a6d72211.png",
+        costume3: "../assets/61c4ad1d82b913c0c6d9067f9bee3d18.png",
+        costume8: "../assets/5437f1cc2566610dbde23c87b85f20e4.png",
+        costume4: "../assets/a3b9c799481f063acdc6d43e296deda4.png",
+        closed1: "../assets/471548b83cef4e311ce7583376e85f5f.png",
+        closed2: "../assets/7bc6f04d3b6807245143b1febaf653dd.png",
+        a: "../assets/0896e0bc80e061142ff1045d8cff7b49.png",
+        a2: "../assets/0dfa028552bdd426b6e0639c95d594fb.png",
+        n2: "../assets/ec25287ff10ee6f542d6374a1034d82f.png",
+        n3: "../assets/f066524c3171fa60fe71e7bd40b70545.png",
+        "laugh and play2": "../assets/6fcfde5ed40e37eb66cb5bff8e48a02b.png",
+        a3: "../assets/b167f3990de58ef6c28850992c0ef492.png",
+        a4: "../assets/c93b60cb3dfe1f3ff946b86b766c63db.png",
+        k2: "../assets/67cf3ef7948cf120bad9ee38562f1419.png",
+        k: "../assets/4a6f934ce0e2bca35002083cef83ca06.png",
+        o: "../assets/518044564853a885b328bae15542b910.png",
+        "0": "../assets/ef35babe9cab38f8344d91726a48f7a4.png",
+        f: "../assets/6a4478a8a707a9aefa94414b56c8c4bd.png",
+        f2: "../assets/7719510b160848fc70b22e62bbe438f3.png",
+        costume7: "../assets/94d1a44d9b957c7b8f3a91c970308c65.png",
+        costume5: "../assets/47a61c82dd3a8257e3a00114a1eb4c8c.png",
+        costume6: "../assets/d4da6a3337f355e92a3933c429d07aba.png",
+        costume10: "../assets/2bbda03301d1a0ac43de3ca9b2bba479.png",
+        costume11: "../assets/c97fce6edae6a893873f5c418171fefd.png"
+    };
+
+    layer: 11;
+
+    visible: false;
+
+    x: 261;
+
+    y: -151;
+
+    size: 200;
+
+    costume: "costume11";
+
+    when broadcast("Part 7a") {
+        motion.glideToXY(1, -30, 0);
+    }
+
+    when broadcast("Part 7") {
+        looks.show();
+        looks.setSize(100);
+        motion.goToXY(0, 0);
+        looks.switchCostume("costume2");
+        repeat (5) {
+            control.wait(0.05);
+            looks.nextCostume();
+        }
+        repeat (4) {
+            looks.nextCostume();
+        }
+        repeat (4) {
+            looks.switchCostume("a");
+            repeat (2) {
+                control.wait(0.03);
+                looks.nextCostume();
+            }
+        }
+        control.wait(0.52);
+        looks.switchCostume("laugh and play2");
+        control.wait(0.1);
+        looks.switchCostume("o");
+        control.wait(0.03);
+        looks.switchCostume("0");
+        control.wait(0.03);
+        looks.switchCostume("k2");
+        control.wait(0.03);
+        looks.switchCostume("k");
+        control.wait(0.05);
+        looks.switchCostume("a3");
+        control.wait(0.03);
+        looks.switchCostume("a4");
+        control.wait(0.03);
+        looks.switchCostume("f");
+        control.wait(0.03);
+        looks.switchCostume("f2");
+        control.wait(0.05);
+        looks.switchCostume("a3");
+        control.wait(0.03);
+        looks.switchCostume("a4");
+        control.wait(0.03);
+        looks.switchCostume("k2");
+        control.wait(0.03);
+        looks.switchCostume("k");
+        control.wait(0.03);
+        looks.switchCostume("f");
+        control.wait(0.03);
+        looks.switchCostume("f2");
+        control.wait(.1);
+        looks.switchCostume("a3");
+        control.wait(0.03);
+        looks.switchCostume("a4");
+        control.wait(0.03);
+        looks.switchCostume("k2");
+        control.wait(0.1);
+        looks.switchCostume("k");
+        control.wait(0.5);
+        looks.switchCostume("laugh and play2");
+        control.wait(0.03);
+        events.broadcast("Part 7a");
+        looks.switchCostume("costume7");
+        control.wait(0.03);
+        looks.switchCostume("costume5");
+        repeat (2) {
+            control.wait(0.1);
+            looks.nextCostume();
+        }
+        control.wait(0.4);
+        looks.hide();
+        control.stop("other scripts in sprite");
+        motion.goToXY(-130, 60);
+        looks.show();
+        looks.setSize(200);
+        looks.switchCostume("costume11");
+        motion.glideToXY(1, -158, 85);
+        motion.glideToXY(0.1, 230, -128);
+        motion.glideToXY(1, 261, -151);
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+
+    when broadcast("Part 7") {
+        looks.show();
+    }
+
+    when broadcast("Part 8") {
+        looks.hide();
+    }
+}
+
+sprite "8a" {
+    costumes: {
+        costume1: "../assets/bb3f5956a2963f06eb1346319ccb1679.svg",
+        costume2: "../assets/5b71fe3bc32f41a21b615a6f06939e3a.svg",
+        costume3: "../assets/58afe02366c2c112deec90f5beb82a37.svg",
+        costume4: "../assets/b077581677a7e5db39bc01b7ffc8d717.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav"
+    };
+
+    layer: 12;
+
+    visible: false;
+
+    when greenFlag {
+        looks.hide();
+        looks.switchCostume("costume1");
+    }
+
+    when broadcast("Part 8a") {
+        looks.switchCostume("costume2");
+    }
+
+    when broadcast("Part 8c") {
+        looks.switchCostume("costume3");
+    }
+
+    when broadcast("Part 8d") {
+        looks.switchCostume("costume4");
+    }
+
+    when broadcast("Part 8") {
+        looks.show();
+    }
+
+    when broadcast("Part 9") {
+        looks.hide();
+    }
+}
+
+sprite "8b" {
+    costumes: {
+        costume1: "../assets/0a375322159f13bfb276a7c0d8ddaeef.svg",
+        costume2: "../assets/b16306825b5ee032eaf08fd3287bdd77.svg",
+        costume3: "../assets/29ea6ccf097cb13fe2bca44cb10d439d.svg",
+        costume4: "../assets/e536318059083192de113e0c2db028be.svg",
+        costume5: "../assets/75b3376d4ee4a3c97d034c88940a79bf.svg",
+        costume6: "../assets/ad23837344dc7f95f38de10932d28d94.svg",
+        costume7: "../assets/355947c5b00f6ec3bf6191f7df0e64a8.svg",
+        costume8: "../assets/2705e0daa3d16cc0b365a7abbdfea952.svg",
+        costume9: "../assets/4fab0b92aa2b13b6f716cf49ef7d1074.svg",
+        costume10: "../assets/1a0e4285ecfc308b00ef464b052047ec.svg",
+        costume11: "../assets/4ed806eab1bc7996d03fcd03f8b73f98.svg",
+        costume12: "../assets/65ef59e59a2f1096d806abd70a2534da.svg",
+        costume13: "../assets/7f200bc439f326d3895659fe065e544e.svg",
+        costume14: "../assets/5b6375f5b013b571feb225e0f8390e40.svg",
+        costume15: "../assets/be8434d4a71a627dc9a0bbcfcb170b9a.svg",
+        costume16: "../assets/f12e62f4539be78fc12b7e74bcd3c31d.svg",
+        costume17: "../assets/eae1aab17146e177b1c0e4bc0c5e2390.svg",
+        costume18: "../assets/e5cb8fd6312f32c753a3f0073406972c.svg",
+        costume19: "../assets/b29e21e5a422f600c945ac26f95a92a0.svg",
+        costume20: "../assets/99b628c02f1cd2e23ba74bdbb0e11923.svg",
+        costume21: "../assets/3836d9beed71a3f9eb8a62f62e8b1632.svg",
+        costume22: "../assets/00fe176897ba181495f95a479ce67cc0.svg",
+        costume23: "../assets/afb666c11ccc5488e2dbc2dfb2b1a528.svg",
+        costume24: "../assets/87684a06d1ba9f869030ef58d49c8817.svg",
+        costume25: "../assets/ffc6c8a0f145a10f61855e342216e3cb.svg",
+        costume26: "../assets/17f22e8bd11148d449b790941316373d.svg",
+        costume27: "../assets/15761bcbcf911ed52ceda2a9b161424e.svg",
+        costume28: "../assets/c0c4d651f2c9e98851f43e5e247a69fa.svg",
+        costume29: "../assets/20578748674abd05d880d69ec32f3870.svg",
+        costume30: "../assets/34e7a4a5611bdeb8daa14ca39941b03b.svg",
+        costume31: "../assets/fefeed5cf99f99df41f80de0b51ddc4c.svg",
+        costume32: "../assets/59d6e11e18b4194bb458843d6589d412.svg",
+        costume33: "../assets/e6df3445f9bab20d2885077ed085e944.svg",
+        costume34: "../assets/2785098955e66415d84de4396305a6ae.svg",
+        costume35: "../assets/978d2d2b7c68fc60597662929eaac66d.svg",
+        costume36: "../assets/505657256f89a2c2bdfbec0eae2a12ce.svg",
+        costume37: "../assets/5807781539941854533959522b113cda.svg",
+        costume38: "../assets/1385251353b4b56dea2c413b7932d837.svg",
+        costume39: "../assets/c0dae74e226f5ce9a9a76a08750f41cc.svg",
+        costume40: "../assets/599e3d6713f55d912d00f2feb3b3131c.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav",
+        "Part 8": "../assets/e3eb84d727ba0a5b8bdc2b6df18c864e.wav"
+    };
+
+    layer: 13;
+
+    visible: false;
+
+    x: 373;
+
+    y: -57;
+
+    size: 150;
+
+    costume: "costume40";
+
+    when broadcast("Part 8b") {
+        looks.show();
+        motion.glideToXY(0.5, 35, -41);
+        motion.glideToXY(0.7, 148, -10);
+        motion.glideToXY(1, 312, -21);
+        motion.glideToXY(0.5, 416, -39);
+        motion.glideToXY(0.5, 468, -39);
+        control.stop("other scripts in sprite");
+        events.broadcast("Part 8c");
+        motion.goToXY(0, 0);
+        looks.switchCostume("costume4");
+        control.wait(0.05);
+        looks.switchCostume("costume5");
+        control.wait(0.05);
+        looks.switchCostume("costume6");
+        control.wait(0.05);
+        looks.switchCostume("costume7");
+        control.wait(0.05);
+        looks.switchCostume("costume8");
+        control.wait(0.05);
+        looks.switchCostume("costume9");
+        control.wait(0.05);
+        looks.switchCostume("costume10");
+        control.wait(0.05);
+        looks.switchCostume("costume11");
+        control.wait(0.05);
+        looks.switchCostume("costume12");
+        control.wait(0.05);
+        looks.switchCostume("costume13");
+        control.wait(0.05);
+        looks.switchCostume("costume14");
+        control.wait(0.05);
+        looks.switchCostume("costume15");
+        control.wait(0.05);
+        looks.switchCostume("costume16");
+        control.wait(0.05);
+        looks.switchCostume("costume17");
+        control.wait(0.05);
+        looks.switchCostume("costume18");
+        control.wait(0.05);
+        looks.switchCostume("costume19");
+        control.wait(0.05);
+        looks.switchCostume("costume20");
+        control.wait(0.05);
+        looks.switchCostume("costume21");
+        events.broadcast("Part 8d");
+        looks.switchCostume("costume22");
+        control.wait(0.05);
+        looks.switchCostume("costume23");
+        control.wait(0.05);
+        looks.switchCostume("costume23");
+        control.wait(0.05);
+        looks.switchCostume("costume24");
+        control.wait(0.05);
+        looks.switchCostume("costume25");
+        control.wait(0.05);
+        looks.switchCostume("costume26");
+        control.wait(0.05);
+        looks.switchCostume("costume27");
+        control.wait(0.05);
+        looks.switchCostume("costume28");
+        control.wait(0.05);
+        looks.switchCostume("costume29");
+        control.wait(0.05);
+        looks.switchCostume("costume30");
+        control.wait(0.05);
+        looks.switchCostume("costume31");
+        control.wait(0.05);
+        looks.switchCostume("costume32");
+        control.wait(0.05);
+        looks.switchCostume("costume33");
+        control.wait(0.05);
+        looks.switchCostume("costume34");
+        control.wait(0.05);
+        looks.switchCostume("costume35");
+        control.wait(0.05);
+        looks.switchCostume("costume37");
+        control.wait(1);
+        looks.switchCostume("costume38");
+        control.wait(1);
+        looks.switchCostume("costume39");
+        control.wait(1);
+        looks.switchCostume("costume40");
+        motion.goToXY(-305, -45);
+        motion.glideToXY(1, -34, -7);
+        motion.glideToXY(0.5, 102, -23);
+        motion.glideToXY(0.5, 224, -57);
+        motion.glideToXY(0.5, 373, -57);
+        looks.hide();
+    }
+
+    when broadcast("Part 8") {
+        looks.show();
+        looks.switchCostume("costume1");
+        motion.goToXY(331, 83);
+        motion.glideToXY(0.5, 20, -45);
+        motion.glideToXY(0.5, -299, -333);
+        looks.hide();
+        events.broadcast("Part 8a");
+        motion.goToXY(-47, -34);
+        events.broadcast("Part 8b");
+        control.forever {
+            looks.switchCostume("costume2");
+            control.wait(0.05);
+            looks.switchCostume("costume3");
+            control.wait(0.05);
+        }
+    }
+
+    when broadcast("Part 9") {
+        looks.hide();
+    }
+}
+
+sprite "9" {
+    costumes: {
+        Grooving: "../assets/1bc4da592a8aac59e37f20d622d148ce.png",
+        Grooving2: "../assets/53a07e8fbb5b7b25dc97f991a28286e1.png",
+        Grooving3: "../assets/d596659d2aa6089513ac97683a93e872.png",
+        Grooving4: "../assets/decb117ab3eeb2be7d1ce8ce7cc366d5.png",
+        Grooving5: "../assets/53a07e8fbb5b7b25dc97f991a28286e1.png",
+        Grooving6: "../assets/53a07e8fbb5b7b25dc97f991a28286e1.png",
+        Grooving7: "../assets/1bc4da592a8aac59e37f20d622d148ce.png",
+        Snowman: "../assets/1dc56f58fd07f0c96231d2832b611d36.jpg",
+        Sledding: "../assets/b6b6a077d6b199c1804d0df98d42a863.jpg",
+        Bowing: "../assets/07eb980477271c27716fa535a6974d59.png",
+        Bowing2: "../assets/8b90b39a42e37f8206a86eec99100df3.png",
+        Bowing3: "../assets/0e25f14db6a31082206ca60f6800dcb0.png",
+        Bowing5: "../assets/0e25f14db6a31082206ca60f6800dcb0.png",
+        Bowing4: "../assets/4cdd2dea2e2bf10cf50a6798746262b7.png",
+        Presents: "../assets/b5960ccbcc5b60745996ca5ac0e3d0d0.jpg"
+    };
+
+    sounds: {
+        "Part 9": "../assets/da182b558b828b03a68575f105fef38d.wav"
+    };
+
+    layer: 14;
+
+    visible: false;
+
+    costume: "Presents";
+
+    when broadcast("Part 9") {
+        looks.show();
+        motion.goToXY(0, 0);
+        looks.setSize(100);
+        looks.switchCostume("Grooving");
+        repeat (8) {
+            repeat (6) {
+                looks.nextCostume();
+            }
+            looks.switchCostume("Grooving");
+        }
+        looks.switchCostume("Snowman");
+        repeat (35) {
+            looks.changeSize(0.1);
+        }
+        looks.setSize(100);
+        looks.switchCostume("Sledding");
+        repeat (50) {
+            looks.changeSize(0.1);
+        }
+        looks.setSize(100);
+        looks.switchCostume("Bowing");
+        repeat (4) {
+            repeat (4) {
+                control.wait(0.05);
+                looks.nextCostume();
+            }
+            looks.switchCostume("Bowing");
+        }
+        motion.glideToXY(0.1, 0, 345);
+        looks.switchCostume("Presents");
+        motion.goToXY(0, -345);
+        motion.glideToXY(0.1, 0, 0);
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+
+    when broadcast("Part 9") {
+        sound.playUntilDone("Part 9");
+        looks.hide();
+        events.broadcast("Part 10");
+    }
+}
+
+sprite "10" {
+    costumes: {
+        costume1: "../assets/a755560ac854cdedb30a1584bbd3f983.svg",
+        costume2: "../assets/3ff9598df5a480cf6ca4d2c5507773be.svg",
+        costume3: "../assets/5573ab537266aea6c131dbb212483147.svg",
+        costume4: "../assets/f8c843d8f0baa78565c1eb1ef8ce5e9b.svg",
+        costume5: "../assets/9f3f54c968fdca06bee21f6243025f5e.svg",
+        costume6: "../assets/9cb9e6884a1a23e6a22677f493102703.svg",
+        costume7: "../assets/9904370e76c5f7d0cc7562cdf2df4e36.svg",
+        costume8: "../assets/77c37139d7613be8c6d0b2aa79f393dd.svg",
+        costume9: "../assets/906603a5faeed5eb949bbead4e568291.svg",
+        costume10: "../assets/bef61c2374a6ea0862c3fe93e671ab23.svg",
+        costume11: "../assets/acc7c1c3a3f3caf6b8f4c8575c7268bb.svg",
+        costume12: "../assets/8fd85efcdacb6c218061d74cd4027f3c.svg",
+        costume13: "../assets/d8d3853e80480e4a72c53f8adb16fb48.svg",
+        costume14: "../assets/40d40c67a7a0a60746a32879bed1d5b9.svg",
+        costume15: "../assets/99d5ec78993ed89e0eed70b81ffeab55.svg",
+        costume17: "../assets/05366ac61d0f8f5e82df4e9b9061c6d7.svg",
+        costume16: "../assets/8bda7f7a032bb7f3bfbe9a5ecf3b0c12.svg",
+        costume18: "../assets/096c2887d178693fd31f877b2a75334c.svg",
+        costume19: "../assets/7064481bf3ef03712cb7060c78a506b5.svg",
+        costume20: "../assets/9cc240ad31b460a614657ad0b5845583.svg",
+        costume21: "../assets/e00878d4d2682a428a8762ac05811926.svg",
+        costume22: "../assets/59eea6687a630d893498d1520da28ee6.svg",
+        costume23: "../assets/10bfa6ffb7e74616696aabb96b7ffdca.svg",
+        costume24: "../assets/22c3a4f4ef5eaaa6c70ede0b1f1a9c87.svg",
+        costume25: "../assets/0dda265468b04e7ea850011056f89bbf.svg",
+        costume26: "../assets/a12797972ba534d0e5337bac2710e360.svg",
+        costume27: "../assets/84581113361de737e37c1d460443cd56.svg",
+        costume28: "../assets/eb83446b49350864dcd3ac4738520104.svg",
+        costume29: "../assets/98a6ce6607e21cf391afb4286051bd15.svg",
+        costume30: "../assets/9fc5373ae5536bfffa50a472def31469.svg",
+        costume31: "../assets/0f184095edc4b7e59c90cf0626280a54.svg",
+        costume32: "../assets/332056334c694cd11e2acc8aff48e773.svg",
+        costume33: "../assets/f3ce8119c9077f7c221a12c5d5280d9a.svg"
+    };
+
+    sounds: {
+        "Part 10": "../assets/bda767053b1d2d9d8c98d99303414107.wav"
+    };
+
+    layer: 15;
+
+    visible: false;
+
+    costume: "costume33";
+
+    when broadcast("Part 10") {
+        looks.switchCostume("costume1");
+        control.wait(.3);
+        looks.nextCostume();
+        control.wait(.1);
+        looks.nextCostume();
+        control.wait(.4);
+        looks.nextCostume();
+        control.wait(.09);
+        looks.nextCostume();
+        control.wait(.07);
+        looks.nextCostume();
+        control.wait(1);
+        looks.nextCostume();
+        control.wait(.35);
+        looks.nextCostume();
+        control.wait(.2);
+        looks.nextCostume();
+        control.wait(.15);
+        looks.nextCostume();
+        control.wait(.3);
+        looks.nextCostume();
+        control.wait(.4);
+        repeat (6) {
+            looks.nextCostume();
+            control.wait(.1);
+        }
+        control.wait(.2);
+        repeat (3) {
+            looks.switchCostume("costume17");
+            repeat (3) {
+                looks.nextCostume();
+            }
+        }
+        repeat (14) {
+            looks.nextCostume();
+        }
+    }
+
+    when broadcast("Part 10") {
+        looks.show();
+        sound.playUntilDone("Part 10");
+        looks.hide();
+        events.broadcast("Part 11");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "11" {
+    costumes: {
+        "1D1412B2-1562-4AB1-8D72-D8F3237D20F0": "../assets/f7abda816af223c6c6dfdbc5b250b378.jpg",
+        "2BD3B11C-28FE-4495-8808-F7CC501A725F": "../assets/2558878d3dfe80747a17d5a62ad2c130.jpg",
+        "E2645F79-8263-44EA-B307-387AFCA81144": "../assets/464cc253275b34aefc8f02fd24b0b12c.jpg",
+        "BDE9347C-E78D-4F4C-9022-54418230B998": "../assets/1bd8afeb229168425467380e5b759e8f.jpg",
+        "DA42A401-8D60-424C-A7CC-C5E89C7FCAFB": "../assets/29c1a1744a0b450e69b2fb15d89df208.jpg",
+        "4994CC07-8B47-4B7D-8BAA-0E3A55A39962": "../assets/4efdcd823abba1e07e4afea3488222f7.jpg",
+        "09A3C36B-5066-4966-9D6C-FD538555133B": "../assets/6c2cda7da8d97e54f9059e4c806befef.jpg",
+        "F70761D0-EB01-4B02-A8DA-2DB1D3E68646": "../assets/0b8df4ec64544d6c4539f69ebb509c91.jpg",
+        "5CA5D47D-5977-4798-BA6E-92847C8D3CDB": "../assets/800889c118501509335856b73f4e49bc.jpg",
+        "395E5C8F-42EB-44FC-9EAC-06E68440C5DA": "../assets/282ad0aefcef0819e0ed88fab579fdc6.jpg",
+        "5FA8005C-D3FA-4851-A499-05BE929ADE4C": "../assets/fe62ab4ae1de98d216aec5ee43c05bb7.jpg",
+        "8E803994-8060-4056-85BA-DCD93B179825": "../assets/e388547c9561ff8d56c960f4dd66ed42.jpg",
+        "D12B1FF0-1679-4E64-9F78-0BF657E722F2": "../assets/d0aae5491570482229dddcce3502addf.jpg",
+        "0C0DF01C-058B-41E9-8637-153793422BCF": "../assets/b6e354180fdb290cff3ccbe565c1615d.jpg",
+        "3403D346-2D19-4C35-94D4-4F574FCC6E3B": "../assets/fddfe90c3c4d2cb27c8e6e7000607b1e.jpg",
+        "11BF75EC-9D94-4883-B236-F0622E24ABFF": "../assets/6513013ee97798f509fe762bd1f6a6db.jpg"
+    };
+
+    sounds: {
+        "Part 10.5": "../assets/f25ad31abd41794236143f5f958e3c6b.wav"
+    };
+
+    layer: 16;
+
+    visible: false;
+
+    x: -1.117647058823536;
+
+    y: -10.235294117647058;
+
+    size: 140;
+
+    costume: "11BF75EC-9D94-4883-B236-F0622E24ABFF";
+
+    when broadcast("Part 11") {
+        looks.switchCostume("1D1412B2-1562-4AB1-8D72-D8F3237D20F0");
+        repeat (5) {
+            looks.nextCostume();
+            control.wait(0.3);
+        }
+        repeat (10) {
+            looks.nextCostume();
+            control.wait(0.4);
+        }
+    }
+
+    when broadcast("Part 11") {
+        looks.show();
+        sound.playUntilDone("Part 10.5");
+        looks.hide();
+        events.broadcast("Part 12");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "12" {
+    costumes: {
+        backdrop9: "../assets/f0fdd7f24f57fd9dd7f6d4ee64771244.png",
+        backdrop10: "../assets/9329d2a764b790592841c50558f5d326.png",
+        backdrop3: "../assets/503b835f9f626fc9537bc08e63e2ad35.png",
+        backdrop4: "../assets/fea6e3591e3707b17d4b91978fcd3ca6.png",
+        backdrop5: "../assets/2dd03450d8ac62e644980cd91054893c.png",
+        backdrop7: "../assets/790fe8d0ef93be597d924b9ad6b1c0cb.png",
+        backdrop8: "../assets/d43241d4d27c93c9c6d2b35a9a9a3826.svg",
+        backdrop6: "../assets/7babc27c9bd115fca334dacbd32b2987.png",
+        backdrop1: "../assets/1c0f871bea50f8d3568a735af0207d51.svg",
+        backdrop2: "../assets/aae21f5d77c28031deb453ac283518f5.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav",
+        "Part 11": "../assets/33fca10ff2ede4620b5c4a5c7d6479c1.wav"
+    };
+
+    layer: 17;
+
+    visible: false;
+
+    costume: "backdrop1";
+
+    when broadcast("Part 12") {
+        looks.switchCostume("backdrop9");
+        control.wait(3.02);
+        looks.switchCostume("backdrop10");
+        control.wait(1.82);
+        repeat (6) {
+            looks.nextCostume();
+            control.wait(0.26);
+        }
+        control.wait(0.0727272);
+        repeat (8) {
+            looks.switchCostume("backdrop1");
+            control.wait(0.32);
+            looks.switchCostume("backdrop2");
+            control.wait(0.32);
+            looks.switchCostume("backdrop1");
+        }
+    }
+
+    when broadcast("Part 12") {
+        looks.show();
+        sound.playUntilDone("Part 11");
+        looks.hide();
+        events.broadcast("Part 13");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "13" {
+    costumes: {
+        costume1: "../assets/296781b38a0abe9efa17dd3bb686ac7f.svg",
+        costume2: "../assets/6ae6cc0c1969980be7303041eaaafed3.svg",
+        costume3: "../assets/075fe820586a76d35ce34062be83eed7.svg",
+        costume4: "../assets/ef201b3e0e918dcbaea3c9918b8811a8.svg",
+        costume5: "../assets/d9d0a0eed889e9243520e4cc6b6766fd.svg",
+        costume6: "../assets/81b6fd08627363b9b0e2c9e4e5e413b6.svg",
+        costume7: "../assets/1ecf259bc58b63147e8bfeb41efb0b43.svg",
+        costume8: "../assets/b099ef706828d5740db2b1e631436f80.svg",
+        costume9: "../assets/2e33b4b3ca7c2aa659bb5ceaed91ebbd.svg",
+        costume10: "../assets/90d17670679c5f8055a26fea50bb5026.svg",
+        costume11: "../assets/410a859a34686d91398379cffe163f64.svg",
+        costume12: "../assets/3589dcc942f76f48e1a3c320b8b89d63.svg",
+        costume13: "../assets/0bf660560786b2def3f9a023146a14f2.svg",
+        costume14: "../assets/70468b876559d9c6f7a66986a5d901d9.svg",
+        costume15: "../assets/c8c69dea2d830a205b92add87e521453.svg",
+        costume16: "../assets/e7c8ebd3a9ac0a1e6d1b39d9600ed135.svg",
+        costume17: "../assets/1b08fd6a61c02653963d453e0aed2d38.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav",
+        "Part 12": "../assets/feddfc2efadf3a061ce065451be0a0e1.wav"
+    };
+
+    layer: 18;
+
+    visible: false;
+
+    x: 20;
+
+    y: 40;
+
+    costume: "costume17";
+
+    when broadcast("Part 13") {
+        looks.show();
+        motion.goToXY(0, 0);
+        repeat (8) {
+            looks.switchCostume("costume1");
+            control.wait(.4);
+            looks.switchCostume("costume2");
+            control.wait(.4);
+        }
+        looks.switchCostume("costume3");
+        repeat (13) {
+            looks.nextCostume();
+            control.wait(0.04);
+        }
+        control.wait(2.54);
+        looks.switchCostume("costume17");
+        repeat (3) {
+            motion.goToXY(-20, 40);
+            control.wait(.2);
+            motion.goToXY(0, 0);
+            control.wait(.2);
+            motion.goToXY(20, 40);
+            control.wait(.2);
+            motion.goToXY(0, 0);
+            control.wait(.2);
+            motion.goToXY(-20, 40);
+        }
+        motion.goToXY(-20, 40);
+        control.wait(.2);
+        motion.goToXY(0, 0);
+        control.wait(.1);
+        motion.goToXY(20, 40);
+        looks.hide();
+    }
+
+    when broadcast("Part 13") {
+        sound.playUntilDone("Part 12");
+        events.broadcast("Part 14");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "14" {
+    costumes: {
+        snowman: "../assets/de91519d7152f3f96362e40fc51b0cc6.svg",
+        snowman2: "../assets/104ae08a5074d18504d647c655307ea3.svg",
+        snowman3: "../assets/1ad1b3f5dc8128230838c7d5a5653521.svg",
+        snowman4: "../assets/636571eff0d11cd171a1d552014895d5.svg",
+        snowman5: "../assets/0861a6526a02206025c627852bd7fb8c.svg",
+        snowman6: "../assets/610fa15dc7246e0d4d576993c4d721e7.svg",
+        snowman7: "../assets/51c13ca832a2c77f9cf5e846a597ea87.svg",
+        snowman8: "../assets/71f4cf96bd8b3558233b348fc635565a.svg",
+        snowman10: "../assets/0ae12cc56015ada446b9feb7ace82098.svg",
+        snowman9: "../assets/25a05fe9c1246223d940c5f02386652a.svg",
+        snowman11: "../assets/6d78b8cd50abe75520760c2a811a154b.svg",
+        snowman12: "../assets/6d78b8cd50abe75520760c2a811a154b.svg",
+        "Penguin-b": "../assets/5bcd671d6b5b8cd30808919b3dfd509d.svg",
+        "Penguin-b3": "../assets/4975cb01c79ffa7981dae6a0d291e384.svg",
+        "Penguin-b2": "../assets/b608933e2ba6e692faafc6233c3490d9.svg",
+        "Penguin-b4": "../assets/a8105e41a83adbc591719bfa70836f7f.svg",
+        "Penguin-b5": "../assets/a8105e41a83adbc591719bfa70836f7f.svg",
+        "Penguin-b6": "../assets/4975cb01c79ffa7981dae6a0d291e384.svg",
+        "Penguin-b7": "../assets/5bcd671d6b5b8cd30808919b3dfd509d.svg",
+        "Penguin-b8": "../assets/4975cb01c79ffa7981dae6a0d291e384.svg",
+        "Penguin-b9": "../assets/b608933e2ba6e692faafc6233c3490d9.svg",
+        "Penguin-b10": "../assets/5bcd671d6b5b8cd30808919b3dfd509d.svg",
+        "Penguin-b11": "../assets/7f7153c175a9ca671993a4f18fa5993e.svg",
+        "Penguin-b12": "../assets/7773d1be2e47c10563e433bfb5241301.svg",
+        "Penguin-b13": "../assets/2acf4dc56d91e1e97c2cbe34d70547b5.svg",
+        "Penguin-b14": "../assets/13b6ec7353bb7939f8c3105defda859c.svg",
+        "Penguin-b15": "../assets/fb705674abc888b0c3ec5a1c8a712754.svg",
+        "Penguin-b16": "../assets/1c1a733f56d53d6ce96d857774d3353f.svg",
+        "Penguin-b17": "../assets/bd8902319f7228f46b32621d44b3f37c.svg",
+        "Penguin-b18": "../assets/d8c91c368b3daf0b5de96f760d45b5a3.svg",
+        "Penguin-b19": "../assets/52ebb7669c6ae3ec4cf2ad1aaf24e97b.svg",
+        "Penguin-b20": "../assets/b62af2b333f88c67d19fc90792dbd8ee.svg",
+        "Penguin-b21": "../assets/b9dad674df36fefe9fe1f1a217f209eb.svg",
+        "Penguin-b22": "../assets/e1363b50105022b6e3a551370098df1c.svg",
+        "Penguin-b23": "../assets/9b0f9b664f38608c04f3f3a773ca9094.svg",
+        "Penguin-b24": "../assets/959391efb9f14e70b2dc2ef968324815.svg",
+        "Penguin-b25": "../assets/c4ce175ee0bb706e1390653b52753eb4.svg",
+        "Penguin-b26": "../assets/4de3f09740eaa60e60c8a212de7c8ba8.svg",
+        "Penguin-b27": "../assets/b7632fbc43fb7a1401fc246ea64206cf.svg",
+        "Penguin-b28": "../assets/5030d7a5e7a4423f93fc2d6b4fa51cd3.svg",
+        "Penguin-b29": "../assets/8cdaaff37031423747af3b699444a20c.svg",
+        "Penguin-b30": "../assets/1515fa422cc9158c2f9fe6ab057af98c.svg",
+        "Penguin-b31": "../assets/03c6a9c83a3a80f3601e4f0da6503698.svg",
+        "Penguin-b32": "../assets/e38e80025802a247ff63a1a9171d192b.svg",
+        "Penguin-b33": "../assets/ddcdbaddad782fca6368c9d720cdad79.svg",
+        "Penguin-b34": "../assets/69804b38f0ca586dc1f756e2c4f5b4d6.svg",
+        "Penguin-b35": "../assets/766900fa88e46828dc5fd1197a0494f2.svg",
+        "Penguin-b38": "../assets/766900fa88e46828dc5fd1197a0494f2.svg",
+        "Penguin-b36": "../assets/e5901307343ec4899b9071fc984fe221.svg",
+        "Penguin-b37": "../assets/21b74a9962ea4a056d63ebe69b148293.svg"
+    };
+
+    sounds: {
+        "Part 13": "../assets/9330ef1756aa114e2c7f48c249d72809.wav"
+    };
+
+    layer: 19;
+
+    visible: false;
+
+    x: -13;
+
+    y: -14;
+
+    costume: "Penguin-b37";
+
+    when broadcast("Part 14") {
+        looks.show();
+        looks.switchCostume("snowman");
+        repeat (9) {
+            control.wait(.1);
+            looks.nextCostume();
+        }
+        control.wait(.4);
+        repeat (2) {
+            control.wait(.086);
+            looks.nextCostume();
+        }
+        control.wait(.1);
+        repeat (10) {
+            looks.nextCostume();
+            control.wait(.086);
+        }
+        repeat (21) {
+            looks.nextCostume();
+        }
+        repeat (7) {
+            control.wait(.13);
+            looks.nextCostume();
+        }
+        control.wait(.3);
+    }
+
+    when broadcast("Part 14") {
+        sound.playUntilDone("Part 13");
+        looks.hide();
+        events.broadcast("Part 15");
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "15" {
+    costumes: {
+        costume1: "../assets/cb83551960ac3bcc76bacc0b931bc12e.svg",
+        costume2: "../assets/b2da71b5740eeaf8b1f561885541750a.svg",
+        costume3: "../assets/536e179b9098975e1d4bd0896dbafa49.svg",
+        costume4: "../assets/2bb36ca97d7e01067b7b552ac6aeeb81.svg",
+        costume5: "../assets/d316e28f1a8f8249f175448820d828fa.svg",
+        costume6: "../assets/aea1f8a81291fc2c4e7554455a05d5cd.svg",
+        costume7: "../assets/10361c5a38d5b977646fb1bce3561ebb.svg",
+        costume8: "../assets/a13c666b06372aad75964bfa406f4e33.svg",
+        costume9: "../assets/f4f4564d07810bae869f6c176bbe640d.svg",
+        costume10: "../assets/f7964e56931a8b33092e4e7a241dacee.svg",
+        costume11: "../assets/bf54c6e22ab4a7def83d1137b0d6dc8c.svg",
+        costume12: "../assets/884a91f28a81cd58b6b7b39dc5b53170.svg",
+        costume13: "../assets/679947f7463ddc007ec0847ad357ad4d.svg",
+        costume14: "../assets/e51071d30ea14ba5ab628ed45d134cdd.svg",
+        costume15: "../assets/77376d39c08f631e99c373b6611632ef.svg",
+        costume17: "../assets/d3c80359d90d35f010335b125b5048f8.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav",
+        "Part 13.5": "../assets/d09a9fbf11030aac7367ee0c1f0bdd54.wav"
+    };
+
+    layer: 20;
+
+    visible: false;
+
+    x: 67;
+
+    size: 200;
+
+    when greenFlag {
+        looks.switchCostume("costume1");
+        looks.hide();
+    }
+
+    when broadcast("Part 15") {
+        looks.show();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.06);
+        looks.nextCostume();
+        control.wait(0.1);
+        looks.nextCostume();
+        control.wait(0.1);
+        looks.nextCostume();
+        control.wait(0.2);
+        looks.nextCostume();
+        control.wait(0.1);
+        looks.nextCostume();
+        control.wait(0.1);
+        looks.nextCostume();
+        control.wait(0.1);
+        looks.nextCostume();
+        control.wait(0.08);
+        looks.nextCostume();
+        control.wait(3);
+        looks.nextCostume();
+    }
+
+    when broadcast("Part 15") {
+        sound.playUntilDone("Part 13.5");
+        looks.hide();
+        events.broadcast("Part 16");
+    }
+}
+
+sprite "16" {
+    costumes: {
+        costume2: "../assets/0f8b80595999df7ac0a7fbfea21ab57e.svg",
+        costume3: "../assets/3402ef6d9a9ce755382ecf6dd4dcd637.svg",
+        costume1: "../assets/071eb3f4a3c632418c9294272bed5d44.svg",
+        costume4: "../assets/c57dba017cac64fe8ae16c75979f4578.svg",
+        costume5: "../assets/ef4e45143900957676c17f617a3e9bc4.svg",
+        costume6: "../assets/6e24ca7f57144aedbf836f18ba34d7f5.svg",
+        costume7: "../assets/d0014805c2364a5749bf90027f469b7f.svg",
+        costume8: "../assets/ee7f46dc69d5dce28ecc5b81aa80a556.svg",
+        costume9: "../assets/e689ea29fea4fa6f910d201cc1d37013.svg",
+        costume10: "../assets/7ad01aebf6b1a770bbed95f0ce1bcb6c.svg",
+        costume11: "../assets/f7edf24ac46547ae4779aaa21cabc9a2.svg",
+        costume12: "../assets/d3789a9352e3595b42b25c3fa576e08a.svg",
+        costume13: "../assets/6e43188b3ce8f6d86f52a8e835e77a12.svg",
+        costume14: "../assets/127680ee5479190147737400df4f50fe.svg",
+        costume15: "../assets/1825ebb08222beab5308ab246403a0ee.svg",
+        costume16: "../assets/12dc5c249795cde3bedb0d018c091869.svg",
+        costume17: "../assets/19e3c7739b9d04f531011eb588315e7c.svg",
+        costume19: "../assets/2a7e843814f9fbd1ef9721a69267f5fe.svg",
+        costume18: "../assets/1e86572915f27a221890f90f8a3094d5.svg",
+        costume20: "../assets/539f8bd3f12b307825807b51248c060c.svg",
+        costume21: "../assets/f6ec26c5be9aa8d2977e00d08ee510c7.svg",
+        costume22: "../assets/0edd2586daf1e8a637e7505d0d4bee84.svg",
+        costume23: "../assets/81409288c149cdfcf3adfb1240d608fb.svg",
+        costume24: "../assets/6e10d025ef98d1ce2c163c395cf1875b.svg",
+        costume25: "../assets/ae73dec3bafd36498026298885308266.svg",
+        costume26: "../assets/e1912edf7f5a94a86e2178283b225be9.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav",
+        "Part 14": "../assets/53ea278b081b4e15c8c4bcb705aa0553.wav"
+    };
+
+    layer: 21;
+
+    visible: false;
+
+    costume: "costume25";
+
+    // unsupported block control_wait
+
+    // unsupported block control_wait
+
+    // unsupported block looks_switchcostumeto
+
+    when broadcast("Part 16") {
+        looks.switchCostume("costume2");
+        control.wait(0.5);
+        looks.switchCostume("costume3");
+        control.wait(0.5);
+        looks.switchCostume("costume1");
+        control.wait(0.5);
+        looks.switchCostume("costume4");
+        control.wait(0.5);
+        looks.switchCostume("costume5");
+        control.wait(1);
+        looks.switchCostume("costume6");
+        control.wait(0.05);
+        looks.switchCostume("costume7");
+        control.wait(0.05);
+        looks.switchCostume("costume8");
+        control.wait(0.05);
+        looks.switchCostume("costume9");
+        control.wait(0.05);
+        looks.switchCostume("costume10");
+        control.wait(0.05);
+        looks.switchCostume("costume11");
+        control.wait(0.05);
+        looks.switchCostume("costume12");
+        control.wait(0.05);
+        looks.switchCostume("costume13");
+        control.wait(0.05);
+        looks.switchCostume("costume14");
+        control.wait(0.05);
+        looks.switchCostume("costume15");
+        control.wait(1);
+        looks.switchCostume("costume16");
+        control.wait(1);
+        looks.switchCostume("costume17");
+        control.wait(0.05);
+        looks.switchCostume("costume19");
+        control.wait(0.05);
+        looks.switchCostume("costume18");
+        control.wait(0.05);
+        looks.switchCostume("costume19");
+        control.wait(0.05);
+        looks.switchCostume("costume18");
+        control.wait(0.05);
+        looks.switchCostume("costume17");
+        control.wait(1);
+        looks.switchCostume("costume20");
+        control.wait(0.5);
+        looks.switchCostume("costume21");
+        control.wait(0.5);
+        looks.switchCostume("costume22");
+        control.wait(0.5);
+        looks.switchCostume("costume23");
+        control.wait(0.5);
+        looks.switchCostume("costume24");
+        control.wait(0.5);
+        looks.switchCostume("costume23");
+        control.wait(1.5);
+        looks.switchCostume("costume25");
+    }
+
+    when broadcast("Part 16") {
+        looks.show();
+        sound.playUntilDone("Part 14");
+        events.broadcast("Outro");
+        control.wait(3);
+        looks.hide();
+    }
+
+    when greenFlag {
+        looks.hide();
+    }
+}
+
+sprite "Outro" {
+    costumes: {
+        costume1: "../assets/038da3b303d7b9af9e0bf7e2ffb159d3.svg",
+        costume2: "../assets/a691db33005223d4a32da4b5c7a01fce.svg",
+        costume5: "../assets/c3df4492ca1fae826adf7558327e96de.svg",
+        costume6: "../assets/ac89246a5df6ee44ba1a927ed217f108.svg",
+        costume7: "../assets/6cf2f5790ff5239607ef29fda63323a7.svg",
+        costume8: "../assets/631efde35b8fe94bcae5cfc8d60dd3ec.svg",
+        costume9: "../assets/bd6aa51d93bf945605ee435e7f0925fb.svg",
+        costume10: "../assets/026f090d354d70d4162c182534eea8fe.svg",
+        costume11: "../assets/5f48cdb691099ce4df8449392296cd30.svg",
+        costume12: "../assets/808b82950e80c1d01e9889d5913621d0.svg",
+        costume13: "../assets/8420c197c6306732fbe2d3b6e64b1a25.svg",
+        costume22: "../assets/dd85c152e9d20598e2ec36853f17bdf1.svg",
+        costume4: "../assets/22f9d4ed5b3759aa5ed8b6bc5a7ab0c0.svg",
+        costume24: "../assets/ba6f9e599eb8b40912c93f98dcb9793f.svg",
+        costume3: "../assets/ca88ded2cbe7b3cbe34e457d2b754027.svg"
+    };
+
+    sounds: {
+        Outro: "../assets/3ffbf53e84b8f646381f321797a06e46.wav"
+    };
+
+    layer: 22;
+
+    visible: false;
+
+    costume: "costume3";
+
+    when broadcast("Outro") {
+        looks.setEffect("BRIGHTNESS", 0);
+        looks.setEffect("GHOST", 100);
+        looks.show();
+        looks.switchCostume("costume1");
+        repeat (10) {
+            looks.changeEffect("GHOST", -10);
+        }
+        control.wait(0.55);
+        looks.nextCostume();
+        repeat (13) {
+            control.wait(2);
+            repeat (10) {
+                looks.changeEffect("BRIGHTNESS", -10);
+            }
+            looks.nextCostume();
+            repeat (10) {
+                looks.changeEffect("BRIGHTNESS", 10);
+            }
+        }
+    }
+
+    when greenFlag {
+        looks.setEffect("BRIGHTNESS", 0);
+        looks.hide();
+        looks.setEffect("GHOST", 100);
+    }
+
+    when broadcast("Outro") {
+        sound.playUntilDone("Outro");
+    }
+}
+
+sprite "Thumbnail!" {
+    costumes: {
+        "@penguinie1567": "../assets/80415367b6c6370fb2de5391242756fc.png"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav"
+    };
+
+    layer: 24;
+
+    when greenFlag {
+        looks.goToFrontLayer("front");
+        control.forever {
+            looks.show();
+            looks.setEffect("GHOST", 100);
+        }
+    }
+}
+
+sprite "Thumb Asset" {
+    costumes: {
+        "Whole thing": "../assets/b92a33f2f9ee8f9e58ce8f8edcd2bace.svg",
+        "mobile friendly": "../assets/d270f55e97c9c71b353490fa9d4aa455.svg",
+        bg: "../assets/4c756339ab991854dc189c68170029e4.svg",
+        costume1: "../assets/14e46ec3e2ba471c2adfe8f119052307.svg",
+        title: "../assets/ec9801aa1c0355b457462da0373c6ad0.svg"
+    };
+
+    sounds: {
+        pop: "../assets/83a9787d4cb6f3b7632b4ddfebf74367.wav"
+    };
+
+    layer: 23;
+
+    costume: "costume1";
+
+    when greenFlag {
+        looks.setEffect("GHOST", 0);
+        looks.goToFrontLayer("front");
+        looks.goLayers("backward", 0);
+        control.wait(1);
+        repeat (25) {
+            looks.changeEffect("GHOST", 4);
+        }
+    }
+}

@@ -1,0 +1,10 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/triflarejs/libproduct/latest/product.schema.json
+
+# Identity
+name: 'Triflare Fx Core'
+version: '2.3.2-alpha.2'
+
+# Defaults
+defaults:
+  configFilename: 'fx.yaml'
+  sourceExtension: '.tfx'
