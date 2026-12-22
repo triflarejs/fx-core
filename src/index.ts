@@ -5,9 +5,13 @@
  * load the bundled VM runtime lazily. No function reads the host filesystem
  * or prints output.
  */
-export { test, run, createNodeEndpointHost } from './api.js';
+export { test, run, runExecutionChild, createNodeEndpointHost } from './api.js';
+export { CATALOG } from './catalog.js';
+export type { Catalog, CatalogEntry } from './types.js';
+export { setProduct, loadProduct, DEFAULT_PRODUCT } from './product.js';
+export type { Product } from './product.js';
 export type { NodeEndpointHostOptions } from './runtime/node/endpoints.js';
-export type { ExecutionOptions, SecurityOptions, PromptInput } from './runtime/options.js';
+export type { ExecutionOptions, NodeChildProcessOptions, SecurityOptions, PromptInput } from './runtime/options.js';
 export { normalizePromptInput } from './prompt.js';
 export type { PromptHandler } from './prompt.js';
 export { installHostBlocks } from './run/host-blocks.js';

@@ -389,11 +389,16 @@ test('config diagnostics report unknown keys, legacy keys and did-you-mean hints
     '  interpolate: true',
     '  fps: 30',
     'fx:',
+    '  version: "3.0.0"',
     '  partialSprite: true',
     '  unknownThing: 1',
     '',
   ].join('\n');
   const diagnostics = validateConfigText(text, { file: 'fx.yml' });
+  assert.equal(
+    diagnostics.some((diagnostic) => diagnostic.key === 'version'),
+    false,
+  );
   const legacyName = diagnostics.find((diagnostic) => diagnostic.code === 'FX711' && diagnostic.key === 'name');
   assert.ok(legacyName);
   assert.equal(legacyName.suggestion, 'project.name');
@@ -407,7 +412,7 @@ test('config diagnostics report unknown keys, legacy keys and did-you-mean hints
   const typo = diagnostics.find((diagnostic) => diagnostic.code === 'FX710' && diagnostic.key === 'partialSprite');
   assert.ok(typo);
   assert.ok(typo.message.includes('partialSprites'));
-  assert.equal(typo.line, 6);
+  assert.equal(typo.line, 7);
 
   const checked = await checkProject([
     { path: 'fx.yml', text },

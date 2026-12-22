@@ -36,7 +36,9 @@ export interface ProjectSettings {
 }
 
 export const DEFAULT_PROJECT: ProjectSettings = {
-  name: `${productName()} Project`,
+  get name() {
+    return `${productName()} Project`;
+  },
   framerate: 30,
   width: 480,
   height: 360,

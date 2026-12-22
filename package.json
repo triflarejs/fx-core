@@ -26,6 +26,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./runtime/node": {
+      "types": "./dist/runtime/node/index.d.ts",
+      "import": "./dist/runtime/node/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

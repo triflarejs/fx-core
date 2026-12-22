@@ -45,7 +45,25 @@ const DataFormat = {
   FLAC: 'flac',
 };
 
+let bundleSource: string | null = null;
+let bundleFile: string | null = null;
+
+/** Supply the VM bundle as source text, or clear it with null. */
+export function setVmBundleSource(source: string | Uint8Array | null): void {
+  if (source == null) {
+    bundleSource = null;
+    return;
+  }
+  bundleSource = typeof source === 'string' ? source : new TextDecoder().decode(source);
+}
+
+/** Set the VM bundle path or the base path for an in-memory bundle. */
+export function setVmBundlePath(filePath: string | null): void {
+  bundleFile = filePath ?? null;
+}
+
 function bundlePath(): string {
+  if (bundleFile !== null) return bundleFile;
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(here, '../../../vendor/pm-vm-dist/dist/scratch-vm.js'),
@@ -53,6 +71,15 @@ function bundlePath(): string {
   ];
   for (const candidate of candidates) if (fs.existsSync(candidate)) return candidate;
   throw new Error('The bundled PenguinMod VM is missing from this installation.');
+}
+
+function loadBundleFromSource(source: string, filename: string): any {
+  const module = { exports: {} };
+  const requireFrom = createRequire(filename);
+  const wrapper = `(function (module, exports, require, __filename, __dirname) {\n${source}\n})`;
+  const factory = vmModule.runInThisContext(wrapper, { filename });
+  factory(module, module.exports, requireFrom, filename, path.dirname(filename));
+  return module.exports;
 }
 
 let modules: any = null;
@@ -1054,11 +1081,18 @@ function extensionBootstrap(
 function loadVmModules(): any {
   if (modules) return modules;
   installGlobals();
-  const bundle = bundlePath();
-  const require = createRequire(bundle);
-  const api = require(bundle);
+  let api: any;
+  let label: string;
+  if (bundleSource !== null) {
+    label = bundleFile ?? path.join(process.cwd(), 'fx-vm-bundle.js');
+    api = loadBundleFromSource(bundleSource, label);
+  } else {
+    label = bundlePath();
+    const require = createRequire(label);
+    api = require(label);
+  }
   if (typeof api?.VirtualMachine !== 'function' || !api.centralDispatch || !api.extensionApi)
-    throw new Error(`The PenguinMod VM at ${bundle} did not export the expected API.`);
+    throw new Error(`The PenguinMod VM at ${label} did not export the expected API.`);
   modules = api;
   return modules;
 }

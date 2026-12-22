@@ -6,6 +6,7 @@ import type { EndpointHostAdapter } from './run/endpoints/types.js';
 async function runtime(): Promise<{
   testProject(files: FileSet, options?: ExecutionOptions): Promise<any>;
   runProject(files: FileSet, options?: ExecutionOptions): Promise<any>;
+  runExecutionChild?: () => void;
   createNodeEndpointHost?: (options?: any) => EndpointHostAdapter;
 }> {
   return import('#fx-runtime');
@@ -33,4 +34,12 @@ export async function createNodeEndpointHost(options: any = {}): Promise<Endpoin
   if (typeof selected.createNodeEndpointHost !== 'function')
     throw new Error('Node endpoint host adapters are not available in this runtime');
   return selected.createNodeEndpointHost(options);
+}
+
+/** Start the Node execution child listener in the current process. */
+export async function runExecutionChild(): Promise<void> {
+  const selected = await runtime();
+  if (typeof selected.runExecutionChild !== 'function')
+    throw new Error('The execution child runtime is not available in this runtime');
+  selected.runExecutionChild();
 }
