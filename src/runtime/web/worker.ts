@@ -3,6 +3,7 @@
  */
 import { decodeBase64 } from '../../base64.js';
 import { createProjectFileSet } from '../../project-files.js';
+import { setProduct } from '../../product.js';
 import { runTests } from '../../test/runner.js';
 import { runRuns } from '../../run/runner.js';
 import { EndpointClient } from '../../run/endpoints/client.js';
@@ -29,6 +30,7 @@ async function handle(request: any): Promise<void> {
   const { id, mode, files } = request;
   const post = (message: any) => scope.postMessage({ ...message, id });
   try {
+    if (request.product != null) setProduct(request.product);
     ready ??= install();
     await ready;
     const { fs: projectFs } = createProjectFileSet(

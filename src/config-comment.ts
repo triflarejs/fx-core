@@ -16,7 +16,9 @@ import type { ProjectConfig } from './types.js';
 
 /** Defaults for project settings that reach PenguinMod's runtime config. */
 export const DEFAULT_PROJECT = {
-  name: `${productName()} Project`,
+  get name() {
+    return `${productName()} Project`;
+  },
   framerate: 30,
   width: 480,
   height: 360,

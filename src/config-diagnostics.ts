@@ -64,7 +64,7 @@ const PROJECT_ALIASES: Record<string, string> = {
   hqPen: 'hq',
 };
 
-const FX_KEYS = ['features', 'tests', 'run', 'partialSprites', 'security', 'lint', 'vendorDir', 'libraries'];
+const FX_KEYS = ['version', 'features', 'tests', 'run', 'partialSprites', 'security', 'lint', 'vendorDir', 'libraries'];
 
 const VENDOR_ESSENTIAL_KEYS = ['url', 'source', 'path', 'file', 'unsandboxed', 'volatile', 'sandbox', 'name'];
 

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'rstack/test';
 import JSZip from 'jszip';
 import {
+  CATALOG,
   DEFAULT_SECURITY,
   FeatureError,
   buildProject,
@@ -29,6 +30,7 @@ import {
   optionalFeatureForExtension,
   optionalFeatureNames,
   optionalFeatureSource,
+  loadProduct,
   packProject,
   parse,
   parseConfigText,
@@ -36,6 +38,7 @@ import {
   resolveOptionalFeatureFile,
   rewriteExtensionUrl,
   run,
+  setProduct,
   sha256,
   test as runTests,
   tokenize,
@@ -83,6 +86,24 @@ class Example {
 }
 Scratch.extensions.register(new Example());
 `;
+
+test('catalog export and product metadata override are public', async () => {
+  assert.ok(Object.keys(CATALOG).length > 0);
+  assert.equal(typeof CATALOG['motion.moveSteps'], 'object');
+  const original = loadProduct();
+  try {
+    setProduct({ ...original, name: 'Triflare Fx', version: '3.0.0' });
+    assert.equal(loadProduct().name, 'Triflare Fx');
+    assert.equal(loadProduct().version, '3.0.0');
+    assert.equal(parseConfigText('project:\n  width: 480\n').project.name, 'Triflare Fx Project');
+    const built = await buildProject(simpleProject);
+    assert.equal(built.manifest.generator.name, 'Triflare Fx');
+    assert.equal(built.manifest.generator.version, '3.0.0');
+  } finally {
+    setProduct(null);
+  }
+  assert.equal(loadProduct().name, original.name);
+});
 
 test('pure language and lint functions work without a VM', () => {
   assert.ok(tokenize('let x = 1;').length > 0);
