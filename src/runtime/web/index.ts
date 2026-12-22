@@ -10,6 +10,7 @@
 import { encodeBase64Bytes } from '../../base64.js';
 import { projectRelativePath } from '../../project-files.js';
 import { prepareExecution } from '../../project-api.js';
+import { loadProduct } from '../../product.js';
 import { testFailureReport, runFailureResult } from '../report.js';
 import type { FileSet } from '../../project-files.js';
 import type { PromptInput } from '../options.js';
@@ -296,6 +297,7 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
         loaded: prepared.loaded,
         extensionState: prepared.extensionState,
         options: serializableOptions(options),
+        product: loadProduct(),
         ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
         ...(port2 ? { port: port2 } : {}),
       },

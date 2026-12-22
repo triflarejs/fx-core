@@ -1,3 +1,9 @@
+## [1.1.0-alpha.1](https://github.com/triflarejs/fx-core/compare/v1.0.0...v1.1.0-alpha.1) (2026-12-22)
+
+### Features
+
+* support custom hosts and embedded VM bundles ([58ae889](https://github.com/triflarejs/fx-core/commit/58ae889935736d06aa0da81e62c6ef781c8245bcdf50039c46dd013d705e05f0))
+
 ## 1.0.0 (2026-12-21)
 
 ### Features

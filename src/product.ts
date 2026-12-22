@@ -19,6 +19,17 @@ export type Product = ProductManifest;
 /** Metadata generated from `product.yaml`. */
 export const DEFAULT_PRODUCT: Product = PRODUCT_DATA;
 
+let productOverride: Product | null = null;
+
+/** Replace the product metadata for this process, or clear it with null. */
+export function setProduct(product: Product | null): void {
+  if (product == null) {
+    productOverride = null;
+    return;
+  }
+  productOverride = { ...DEFAULT_PRODUCT, ...product };
+}
+
 export function loadProduct(): Product {
-  return DEFAULT_PRODUCT;
+  return productOverride ?? DEFAULT_PRODUCT;
 }

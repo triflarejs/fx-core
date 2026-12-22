@@ -9,6 +9,21 @@ export interface SecurityOptions {
 
 export type PromptInput = string | string[] | Record<string, string> | ((message: string) => string | Promise<string>);
 
+export interface NodeChildProcessOptions {
+  /** Executable used to start the child. Defaults to the current Node or binary. */
+  execPath?: string;
+  /** Script entry for fork mode. Defaults to the bundled child.js. */
+  entry?: string;
+  /** Extra arguments passed after Node permission flags. */
+  args?: string[];
+  /** Extra private environment variables for the child process. */
+  env?: Record<string, string>;
+  /** Use spawn with an IPC channel instead of fork. Needed for a SEA binary. */
+  spawn?: boolean;
+  /** Read paths allowed for the child process under --permission. */
+  fsRead?: string[];
+}
+
 export interface ExecutionOptions {
   filter?: string;
   entry?: string;
@@ -39,4 +54,10 @@ export interface ExecutionOptions {
   endpointGrants?: EndpointGrants;
   endpointLimits?: Partial<EndpointLimits>;
   endpointHost?: EndpointHostAdapter;
+  /** Host-supplied VM bundle source or bytes instead of the vendored file. */
+  vmBundle?: string | Uint8Array;
+  /** Base path for relative requires from an in-memory VM bundle. */
+  vmBundlePath?: string;
+  /** Override how the Node child process starts. */
+  child?: NodeChildProcessOptions;
 }

@@ -10,71 +10,33 @@
  * endpoint client; it never gets sockets or host files.
  */
 import { randomUUID } from 'node:crypto';
-import { fork } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { encodeBase64Bytes } from '../../base64.js';
 import { projectRelativePath } from '../../project-files.js';
 import { prepareExecution } from '../../project-api.js';
+import { loadProduct } from '../../product.js';
 import { testFailureReport, runFailureResult } from '../report.js';
 import type { FileSet } from '../../project-files.js';
-import type { PromptInput } from '../options.js';
+import type { ExecutionOptions, NodeChildProcessOptions } from '../options.js';
 import { normalizePromptInput } from '../../prompt.js';
 import { EndpointBroker } from '../../run/endpoints/broker.js';
 import { normalizeEndpointPolicy } from '../../run/endpoints/grants.js';
-import type {
-  EndpointGrants,
-  EndpointHostAdapter,
-  EndpointLimits,
-  EndpointPolicy,
-  RunMode,
-} from '../../run/endpoints/types.js';
+import type { EndpointPolicy } from '../../run/endpoints/types.js';
 import { createNodeEndpointHost } from './endpoints.js';
 
 export { createNodeEndpointHost };
+export { runExecutionChild } from './child-runtime.js';
+export { setVmBundlePath, setVmBundleSource } from './vm.js';
 export type { NodeEndpointHostOptions } from './endpoints.js';
+export type { ExecutionOptions, NodeChildProcessOptions } from '../options.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CHILD_ENTRY = path.join(here, 'child.js');
 const PACKAGE_ROOT = path.resolve(here, '../../..');
 
 export type ExecutionMode = 'test' | 'run';
-
-export interface ExecutionOptions {
-  filter?: string;
-  entry?: string;
-  files?: string[];
-  timeout?: number;
-  hardTimeout?: number;
-  seed?: number;
-  ticksPerSecond?: number;
-  failOnRuntimeError?: boolean;
-  slow?: boolean;
-  allowExternalIO?: boolean;
-  signal?: AbortSignal;
-  onEvent?: (event: any) => void;
-  prompt?: PromptInput;
-  fetch?: typeof fetch;
-  fetchImpl?: typeof fetch;
-  security?: {
-    network?: boolean;
-    filesystem?: boolean;
-    extensions?: 'sandboxed' | 'unsandboxed';
-  };
-  trustedExtensions?: string[];
-  projectConfig?: Record<string, any>;
-  fxConfig?: Record<string, any>;
-  useConfigFile?: boolean;
-  testPattern?: string | null;
-  runPattern?: string | null;
-  mode?: RunMode;
-  lifetime?: number;
-  idleTimeout?: number;
-  drainTimeout?: number;
-  endpointGrants?: EndpointGrants;
-  endpointLimits?: Partial<EndpointLimits>;
-  endpointHost?: EndpointHostAdapter;
-}
 
 function serializableOptions(options: ExecutionOptions): Record<string, any> {
   const out: Record<string, any> = {};
@@ -100,11 +62,34 @@ function serializableOptions(options: ExecutionOptions): Record<string, any> {
   return out;
 }
 
-function permissionFlags(security: { network?: boolean; filesystem?: boolean }): string[] {
-  const flags = ['--permission', `--allow-fs-read=${PACKAGE_ROOT}`];
+function permissionFlags(
+  security: { network?: boolean; filesystem?: boolean },
+  childOptions?: NodeChildProcessOptions,
+): string[] {
+  const readPaths = childOptions?.fsRead ?? [PACKAGE_ROOT];
+  const flags = ['--permission', ...readPaths.map((entry) => `--allow-fs-read=${entry}`)];
   if (security.network) flags.push('--allow-net');
   if (security.filesystem) flags.push('--allow-fs-read=*');
   return flags;
+}
+
+function startChildProcess(security: { network?: boolean; filesystem?: boolean }, options?: NodeChildProcessOptions) {
+  const env = { ...(options?.env ?? {}) };
+  const flags = permissionFlags(security, options);
+  if (options?.spawn) {
+    return spawn(options.execPath ?? process.execPath, [...flags, ...(options.args ?? [])], {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    });
+  }
+  const entry = options?.entry ?? CHILD_ENTRY;
+  const forkOptions: Parameters<typeof fork>[2] = {
+    env,
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+    execArgv: flags,
+  };
+  if (options?.execPath !== undefined) forkOptions.execPath = options.execPath;
+  return fork(entry, options?.args ?? [], forkOptions);
 }
 
 export async function execute(mode: ExecutionMode, files: FileSet, options: ExecutionOptions = {}): Promise<any> {
@@ -146,11 +131,7 @@ export async function execute(mode: ExecutionMode, files: FileSet, options: Exec
     network: Boolean(prepared.loaded.security?.network),
     filesystem: Boolean(prepared.loaded.security?.filesystem),
   };
-  const child = fork(CHILD_ENTRY, [], {
-    env: {},
-    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
-    execArgv: permissionFlags(security),
-  });
+  const child = startChildProcess(security, options.child);
 
   const sessionId = randomUUID();
   let broker: EndpointBroker | null = null;
@@ -325,6 +306,9 @@ export async function execute(mode: ExecutionMode, files: FileSet, options: Exec
       fail(reject, error);
     });
 
+    let vmBundle: unknown;
+    if (typeof options.vmBundle === 'string') vmBundle = options.vmBundle;
+    else if (options.vmBundle !== undefined) vmBundle = { bytes: encodeBase64Bytes(options.vmBundle) };
     child.send({
       type: 'execute',
       mode,
@@ -332,6 +316,9 @@ export async function execute(mode: ExecutionMode, files: FileSet, options: Exec
       loaded: prepared.loaded,
       extensionState: prepared.extensionState,
       options: serializableOptions(options),
+      product: loadProduct(),
+      ...(vmBundle !== undefined ? { vmBundle } : {}),
+      ...(options.vmBundlePath !== undefined ? { vmBundlePath: options.vmBundlePath } : {}),
       ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
     });
   });
