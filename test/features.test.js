@@ -506,7 +506,7 @@ test('YAML parse errors include line and column in diagnostics and project check
   const configError = checked.diagnostics.find((diagnostic) => diagnostic.code === 'FX000');
   assert.ok(configError);
   assert.equal(configError.severity, 'error');
-  assert.equal(configError.file, 'fx.yaml');
+  assert.equal(configError.file, 'fx.yml');
   assert.equal(configError.line, 3);
   assert.equal(configError.column, 1);
   assert.match(configError.message, /Invalid YAML/);

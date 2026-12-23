@@ -73,7 +73,10 @@ export interface ExecutionOptions {
   child?: NodeChildProcessOptions;
   /** Browser runtime only: worker script URL. Ignored when `createWorker` is set. */
   workerUrl?: string | URL;
-  /** Browser runtime only: create the execution worker directly. Takes precedence over `workerUrl`. */
+  /**
+   * Browser runtime only: create the execution worker directly. Takes precedence over `workerUrl`.
+   * The runtime takes ownership and terminates the worker when the call ends, so return a new worker for each call.
+   */
   createWorker?: () => Worker;
   /** Browser runtime only: URL of the PenguinMod VM bundle loaded inside the worker. */
   vmBundleUrl?: string | URL;

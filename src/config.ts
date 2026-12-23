@@ -733,18 +733,19 @@ export function normalizeFx(raw: Record<string, any> = {}) {
 /**
  * Parse a YAML config string.
  * @param {string} text
+ * @param {string} [file] config filename for error messages; defaults to the brand filename
  * @returns {{project: typeof DEFAULT_PROJECT, fx: typeof DEFAULT_FX, package: typeof DEFAULT_PACKAGE, vendor: object[], vendorDir: string, raw: object}}
  */
-export function parseConfig(text: string) {
+export function parseConfig(text: string, file = configFilename()) {
   let raw: Record<string, any>;
   try {
     raw = (yaml.load(text) || {}) as Record<string, any>;
   } catch (error) {
-    throw yamlConfigError(error, configFilename());
+    throw yamlConfigError(error, file);
   }
   if (typeof raw !== 'object' || Array.isArray(raw))
     throw new Error(`${configFilename()} must contain a mapping at the top level`);
-  const diagnostics = validateConfigText(text, { file: configFilename() });
+  const diagnostics = validateConfigText(text, { file });
   if (raw.fx != null && (typeof raw.fx !== 'object' || Array.isArray(raw.fx)))
     throw new Error(`${configFilename()} must contain an "fx" mapping`);
   const fx = normalizeFx(raw.fx || {});
@@ -809,7 +810,7 @@ export function loadConfigFrom(fs: ProjectFs, dir: string) {
       vendorDir,
       raw,
       diagnostics,
-    } = parseConfig(fs.readText(found));
+    } = parseConfig(fs.readText(found), found);
     return {
       project,
       fx,
