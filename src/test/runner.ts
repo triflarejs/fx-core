@@ -10,7 +10,7 @@
 import { buildFromVirtualFs } from '../project-api.js';
 import { CATALOG } from '../catalog.js';
 import { loadConfigFrom, DEFAULT_TESTS } from '../config.js';
-import { dirname, relativePath, resolvePath } from '../paths.js';
+import { dirname, isInside, normalizePath, relativePath, resolvePath } from '../paths.js';
 import { loadProjectCatalog } from '../project-catalog.js';
 import { productVersion } from '../brand.js';
 import { discoverTests } from './discover.js';
@@ -1746,6 +1746,7 @@ function describeFailure(error: any) {
  * @param {string[]} [options.files] explicit test files, relative to `cwd`
  * @param {string} [options.cwd] base for explicit files
  * @param {string} [options.filter] substring matched against file and test names
+ * @param {Array<string|{name: string, file?: string}>} [options.testSelection] exact tests to run; takes precedence over `filter`
  * @param {object} [options.loaded] preloaded project config
  * @param {Record<string, object>} [options.catalog]
  * @param {Record<string, string>} [options.extensionUrls]
@@ -1765,6 +1766,7 @@ export async function runTests({
   files,
   cwd: _cwd = '/',
   filter = '',
+  testSelection = [],
   loaded: provided,
   catalog,
   extensionUrls,
@@ -1870,10 +1872,32 @@ export async function runTests({
   }
 
   // Discovery happens before the build so reporters can show every selected
-  // test as pending, then running, then completed.
+  // test as pending, then running, then completed. Exact selection takes
+  // precedence over the substring filter, so a short test name cannot run
+  // another test that happens to contain it.
+  const normalizeSelectionFile = (file: string) => {
+    const absolute = resolvePath(root, file);
+    return isInside(root, absolute) ? relativePath(root, absolute) : normalizePath(file);
+  };
+  const selections = (Array.isArray(testSelection) ? testSelection : []).map((item: any) => {
+    const raw = typeof item === 'string' ? { name: item } : (item ?? {});
+    if (typeof raw.name !== 'string') throw new TestError('testSelection entries need a test name');
+    const file = raw.file == null || raw.file === '' ? null : normalizeSelectionFile(String(raw.file));
+    return { name: raw.name, file };
+  });
+  const useExactSelection = selections.length > 0;
   const needle = String(filter ?? '').toLowerCase();
+  const matchesSelection = (file: string, test: string) => {
+    const normalized = normalizePath(file);
+    return selections.some(
+      (entry: { name: string; file: string | null }) =>
+        entry.name === test && (entry.file == null || entry.file === normalized),
+    );
+  };
   const wanted = (file: any, test: any) =>
-    needle === '' || file.toLowerCase().includes(needle) || test.toLowerCase().includes(needle);
+    useExactSelection
+      ? matchesSelection(file, test)
+      : needle === '' || file.toLowerCase().includes(needle) || test.toLowerCase().includes(needle);
   onEvent({
     event: 'discovered',
     files: parsed.files
@@ -2063,7 +2087,7 @@ export async function runTests({
   if (result.counts.tests === 0)
     result.diagnostics.push({
       file: null,
-      message: `No tests matched ${JSON.stringify(filter)}`,
+      message: useExactSelection ? 'No tests matched the selected tests' : `No tests matched ${JSON.stringify(filter)}`,
     });
 
   onEvent({ event: 'run-end', result });

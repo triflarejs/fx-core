@@ -9,6 +9,15 @@ export interface SecurityOptions {
 
 export type PromptInput = string | string[] | Record<string, string> | ((message: string) => string | Promise<string>);
 
+/** Exact test selector. `file` is a project-relative test file path when given. */
+export interface TestSelection {
+  name: string;
+  file?: string;
+}
+
+/** A test name alone, or an exact file/name pair. */
+export type TestSelectionInput = string | TestSelection;
+
 export interface NodeChildProcessOptions {
   /** Executable used to start the child. Defaults to the current Node or binary. */
   execPath?: string;
@@ -26,6 +35,8 @@ export interface NodeChildProcessOptions {
 
 export interface ExecutionOptions {
   filter?: string;
+  /** Exact test names (or file/name pairs). Takes precedence over `filter`. */
+  testSelection?: TestSelectionInput[];
   entry?: string;
   files?: string[];
   timeout?: number;
@@ -60,4 +71,13 @@ export interface ExecutionOptions {
   vmBundlePath?: string;
   /** Override how the Node child process starts. */
   child?: NodeChildProcessOptions;
+  /** Browser runtime only: worker script URL. Ignored when `createWorker` is set. */
+  workerUrl?: string | URL;
+  /**
+   * Browser runtime only: create the execution worker directly. Takes precedence over `workerUrl`.
+   * The runtime takes ownership and terminates the worker when the call ends, so return a new worker for each call.
+   */
+  createWorker?: () => Worker;
+  /** Browser runtime only: URL of the PenguinMod VM bundle loaded inside the worker. */
+  vmBundleUrl?: string | URL;
 }
