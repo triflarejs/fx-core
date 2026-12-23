@@ -42,6 +42,7 @@ function serializableOptions(options: ExecutionOptions): Record<string, any> {
   const out: Record<string, any> = {};
   for (const key of [
     'filter',
+    'testSelection',
     'entry',
     'files',
     'timeout',

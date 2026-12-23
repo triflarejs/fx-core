@@ -11,5 +11,5 @@ export const PRODUCT_DATA: ProductManifest = {
       "sourceExtension": ".tfx"
     }
   },
-  "version": "1.0.0-alpha.1"
+  "version": "1.1.0"
 };

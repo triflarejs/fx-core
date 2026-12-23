@@ -1,3 +1,15 @@
+## [1.2.0-beta.1](https://github.com/triflarejs/fx-core/compare/v1.1.0...v1.2.0-beta.1) (2026-12-23)
+
+### Features
+
+* add editor metadata exports, exact test selection, and YAML error locations ([#6](https://github.com/triflarejs/fx-core/issues/6)) ([7ac4a62](https://github.com/triflarejs/fx-core/commit/7ac4a621ca8d426cccab7d677bc6c744c00c49be86fe0350485a458e1e844eee))
+
+## [1.2.0-alpha.1](https://github.com/triflarejs/fx-core/compare/v1.1.0...v1.2.0-alpha.1) (2026-12-23)
+
+### Features
+
+* add editor metadata exports, exact test selection, and YAML error locations ([#6](https://github.com/triflarejs/fx-core/issues/6)) ([7ac4a62](https://github.com/triflarejs/fx-core/commit/7ac4a621ca8d426cccab7d677bc6c744c00c49be86fe0350485a458e1e844eee))
+
 ## [1.1.0](https://github.com/triflarejs/fx-core/compare/v1.0.0...v1.1.0) (2026-12-22)
 
 ### Features

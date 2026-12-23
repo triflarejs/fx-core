@@ -400,12 +400,14 @@ export async function checkProject(
     return {
       ok: false,
       diagnostics: [
-        {
+        toDiagnostic({
           severity: 'error',
-          code: 'FX000',
+          code: error?.code ?? 'FX000',
           message: error?.message ?? String(error),
-          file: configFilename(),
-        },
+          file: error?.file ?? configFilename(),
+          line: error?.line,
+          column: error?.column,
+        }),
       ],
       warnings,
       config: DEFAULT_PROJECT,

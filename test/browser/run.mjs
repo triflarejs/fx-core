@@ -301,6 +301,66 @@ Scratch.extensions.register(new Trusted());
   assert.deepEqual(runtime.run.prints, ['hello', 'hi world']);
   assert.deepEqual(runtime.run.prompts, [{ message: 'name?', answer: 'world' }]);
 
+  // 2a. Web runtime host hooks: worker factory, worker URL and VM bundle URL.
+  const hooks = await page.evaluate(async () => {
+    const core = globalThis.FXCore;
+    const simple = [
+      { path: 'fx.yml', text: 'name: Demo\n' },
+      {
+        path: 'src/main.tfx',
+        text: 'sprite "Cat" {\n    let score = 0;\n    when greenFlag { score = score + 1; }\n}\n',
+      },
+      {
+        path: 'test/score.test.tfx',
+        text: 'test "score" {\n    start();\n    step(2);\n    expect state.variable("score") == 1;\n}\n',
+      },
+    ];
+    let created = 0;
+    const custom = await core.test(simple, {
+      timeout: 5000,
+      hardTimeout: 15000,
+      createWorker: () => {
+        created += 1;
+        return new Worker('/test/browser/worker.js', { type: 'module' });
+      },
+      vmBundleUrl: '/test/vendor/browser/scratch-vm.js',
+      testSelection: [{ file: 'test/score.test.tfx', name: 'score' }],
+    });
+
+    let workerUrlError = null;
+    try {
+      await core.test(simple, {
+        timeout: 1000,
+        hardTimeout: 3000,
+        workerUrl: '/test/browser/missing-worker.js',
+      });
+    } catch (error) {
+      workerUrlError = error?.message ?? String(error);
+    }
+
+    let vmBundleUrlError = null;
+    try {
+      await core.test(simple, {
+        timeout: 1000,
+        hardTimeout: 5000,
+        vmBundleUrl: '/test/vendor/missing-vm.js',
+      });
+    } catch (error) {
+      vmBundleUrlError = error?.message ?? String(error);
+    }
+
+    return {
+      custom: { ok: custom.ok, created, counts: custom.counts },
+      workerUrlError,
+      vmBundleUrlError,
+    };
+  });
+  assert.equal(hooks.custom.ok, true);
+  assert.equal(hooks.custom.created, 1);
+  assert.equal(hooks.custom.counts.tests, 1);
+  assert.ok(hooks.workerUrlError != null);
+  assert.match(hooks.vmBundleUrlError ?? '', /missing-vm\.js/);
+
   // 2b. Run endpoints: project mount, custom page adapter and service mode.
   const endpoints = await page.evaluate(async () => {
     const core = globalThis.FXCore;
