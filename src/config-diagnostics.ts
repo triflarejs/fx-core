@@ -9,6 +9,14 @@
  */
 import * as yaml from 'js-yaml';
 import { configFilename } from './brand.js';
+import {
+  CONFIG_FX_KEYS,
+  CONFIG_PROJECT_ALIASES,
+  CONFIG_PROJECT_KEYS,
+  CONFIG_TOP_LEVEL_ALIASES,
+  CONFIG_TOP_LEVEL_KEYS,
+  CONFIG_VENDOR_KEYS,
+} from './config-schema.js';
 import { OPTIONAL_FEATURES } from './feature-registry.js';
 
 export interface ConfigDiagnostic {
@@ -23,50 +31,41 @@ export interface ConfigDiagnostic {
   suggestion?: string;
 }
 
-/** Top-level keys `parseConfig` reads (plus legacy aliases below). */
-const TOP_LEVEL_KEYS = ['project', 'fx', 'package', 'vendor', 'features', 'vendorDir'];
+/** Convert a js-yaml exception into a located diagnostic. */
+export function yamlErrorDiagnostic(error: unknown, file = configFilename()): ConfigDiagnostic {
+  const mark = (error as { mark?: { line?: unknown; column?: unknown } } | null)?.mark;
+  const line = Number.isInteger(mark?.line) && (mark?.line as number) >= 0 ? (mark?.line as number) + 1 : 1;
+  const column = Number.isInteger(mark?.column) && (mark?.column as number) >= 0 ? (mark?.column as number) + 1 : 1;
+  const reason = (error as { reason?: unknown; message?: unknown } | null)?.reason;
+  const fallback = (error as { message?: unknown } | null)?.message ?? error ?? 'Invalid YAML';
+  const message = String(reason || fallback);
+  return {
+    severity: 'error',
+    code: 'FX000',
+    ruleId: 'FX000',
+    message: `Invalid YAML: ${message}`,
+    file,
+    line,
+    column,
+  };
+}
 
-/** Legacy top-level settings that belong under `project:`. */
-const TOP_LEVEL_ALIASES: Record<string, string> = {
-  name: 'project.name',
-  fps: 'project.fps',
-  framerate: 'project.framerate',
-  width: 'project.width',
-  height: 'project.height',
-  turbo: 'project.turbo',
-  interpolation: 'project.interpolation',
-  interpolate: 'project.interpolation',
-  hq: 'project.hq',
-  hqPen: 'project.hq',
-  runtime: 'project.runtime',
-  extensions: 'project.extensions',
-  unsandboxed: 'project.unsandboxed',
-};
-
-const PROJECT_KEYS = [
-  'name',
-  'fps',
-  'framerate',
-  'width',
-  'height',
-  'turbo',
-  'interpolation',
-  'interpolate',
-  'hq',
-  'hqPen',
-  'runtime',
-  'extensions',
-  'unsandboxed',
-];
-
-const PROJECT_ALIASES: Record<string, string> = {
-  interpolate: 'interpolation',
-  hqPen: 'hq',
-};
-
-const FX_KEYS = ['version', 'features', 'tests', 'run', 'partialSprites', 'security', 'lint', 'vendorDir', 'libraries'];
-
-const VENDOR_ESSENTIAL_KEYS = ['url', 'source', 'path', 'file', 'unsandboxed', 'volatile', 'sandbox', 'name'];
+/** Wrap a js-yaml exception as an Error with code, file, line and column. */
+export function yamlConfigError(error: unknown, file = configFilename()): Error {
+  const diagnostic = yamlErrorDiagnostic(error, file);
+  const wrapped = new Error(diagnostic.message) as Error & {
+    code: string;
+    file: string;
+    line: number;
+    column: number;
+  };
+  wrapped.name = 'ConfigError';
+  wrapped.code = diagnostic.code;
+  wrapped.file = diagnostic.file;
+  wrapped.line = diagnostic.line;
+  wrapped.column = diagnostic.column;
+  return wrapped;
+}
 
 /** Longest common edit distance we accept as a typo suggestion. */
 function suggestionLimit(maxLength: number): number {
@@ -177,9 +176,9 @@ function reportUnknown(
   state: ValidateState,
   path: string[],
   key: string,
-  allowed: string[],
+  allowed: readonly string[],
   sectionLabel: string,
-  aliases: Record<string, string> = {},
+  aliases: Readonly<Record<string, string>> = {},
 ): void {
   const suggestion = aliases[key] ?? closestKey(key, [...allowed, ...Object.keys(aliases)]);
   const targetPath = aliases[key] ?? suggestion;
@@ -198,8 +197,8 @@ function reportUnknown(
 
 function validateProject(state: ValidateState, raw: Record<string, any>): void {
   for (const key of Object.keys(raw)) {
-    if (PROJECT_KEYS.includes(key)) {
-      const alias = PROJECT_ALIASES[key];
+    if (CONFIG_PROJECT_KEYS.includes(key)) {
+      const alias = CONFIG_PROJECT_ALIASES[key];
       if (alias) {
         state.diagnostics.push(
           makeDiagnostic(
@@ -214,7 +213,7 @@ function validateProject(state: ValidateState, raw: Record<string, any>): void {
       }
       continue;
     }
-    reportUnknown(state, ['project'], key, PROJECT_KEYS, 'project', PROJECT_ALIASES);
+    reportUnknown(state, ['project'], key, CONFIG_PROJECT_KEYS, 'project', CONFIG_PROJECT_ALIASES);
   }
 }
 
@@ -246,8 +245,8 @@ function validateVendor(state: ValidateState, raw: Record<string, any>): void {
   for (const [name, entry] of Object.entries(raw)) {
     if (!isPlainObject(entry)) continue;
     for (const key of Object.keys(entry)) {
-      if (VENDOR_ESSENTIAL_KEYS.includes(key)) continue;
-      reportUnknown(state, ['vendor', name], key, VENDOR_ESSENTIAL_KEYS, `vendor.${name}`);
+      if (CONFIG_VENDOR_KEYS.includes(key)) continue;
+      reportUnknown(state, ['vendor', name], key, CONFIG_VENDOR_KEYS, `vendor.${name}`);
     }
   }
 }
@@ -297,9 +296,9 @@ function validateLibraries(state: ValidateState, raw: unknown): void {
 
 function validateRaw(state: ValidateState, root: Record<string, any>): void {
   for (const key of Object.keys(root)) {
-    if (TOP_LEVEL_KEYS.includes(key)) continue;
-    if (Object.hasOwn(TOP_LEVEL_ALIASES, key)) {
-      const target = TOP_LEVEL_ALIASES[key] as string;
+    if (CONFIG_TOP_LEVEL_KEYS.includes(key)) continue;
+    if (Object.hasOwn(CONFIG_TOP_LEVEL_ALIASES, key)) {
+      const target = CONFIG_TOP_LEVEL_ALIASES[key] as string;
       state.diagnostics.push(
         makeDiagnostic(
           state.text,
@@ -312,7 +311,7 @@ function validateRaw(state: ValidateState, root: Record<string, any>): void {
       );
       continue;
     }
-    reportUnknown(state, [], key, TOP_LEVEL_KEYS, 'config', TOP_LEVEL_ALIASES);
+    reportUnknown(state, [], key, CONFIG_TOP_LEVEL_KEYS, 'config', CONFIG_TOP_LEVEL_ALIASES);
   }
 
   if (isPlainObject(root.project)) validateProject(state, root.project);
@@ -323,8 +322,8 @@ function validateRaw(state: ValidateState, root: Record<string, any>): void {
     if (!isPlainObject(root.fx)) return;
     const fx = root.fx;
     for (const key of Object.keys(fx)) {
-      if (FX_KEYS.includes(key)) continue;
-      reportUnknown(state, ['fx'], key, FX_KEYS, 'fx');
+      if (CONFIG_FX_KEYS.includes(key)) continue;
+      reportUnknown(state, ['fx'], key, CONFIG_FX_KEYS, 'fx');
     }
     if (isPlainObject(fx.features)) validateFeatures(state, fx.features);
     validateLibraries(state, fx.libraries);
@@ -332,16 +331,16 @@ function validateRaw(state: ValidateState, root: Record<string, any>): void {
 }
 
 /**
- * Validate raw YAML config text and return diagnostics. Throws only on invalid
- * YAML; callers that already report parse errors can catch and ignore.
+ * Validate raw YAML config text and return diagnostics. Invalid YAML yields
+ * one FX000 error diagnostic with its 1-based line and column.
  */
 export function validateConfigText(text: string, options: { file?: string } = {}): ConfigDiagnostic[] {
   const file = options.file ?? configFilename();
   let parsed: unknown;
   try {
     parsed = yaml.load(text);
-  } catch {
-    return [];
+  } catch (error) {
+    return [yamlErrorDiagnostic(error, file)];
   }
   if (!isPlainObject(parsed)) return [];
   const state: ValidateState = { text: String(text), file, diagnostics: [] };

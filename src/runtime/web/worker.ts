@@ -31,8 +31,12 @@ async function handle(request: any): Promise<void> {
   const post = (message: any) => scope.postMessage({ ...message, id });
   try {
     if (request.product != null) setProduct(request.product);
-    ready ??= install();
-    await ready;
+    if (request.vmBundleUrl != null) {
+      await installVendoredVm({ url: request.vmBundleUrl });
+    } else {
+      ready ??= install();
+      await ready;
+    }
     const { fs: projectFs } = createProjectFileSet(
       (files ?? []).map((file: any) => ({
         path: file.path,

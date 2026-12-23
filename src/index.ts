@@ -11,7 +11,15 @@ export type { Catalog, CatalogEntry } from './types.js';
 export { setProduct, loadProduct, DEFAULT_PRODUCT } from './product.js';
 export type { Product } from './product.js';
 export type { NodeEndpointHostOptions } from './runtime/node/endpoints.js';
-export type { ExecutionOptions, NodeChildProcessOptions, SecurityOptions, PromptInput } from './runtime/options.js';
+export type {
+  ExecutionOptions,
+  NodeChildProcessOptions,
+  SecurityOptions,
+  PromptInput,
+  TestSelection,
+  TestSelectionInput,
+} from './runtime/options.js';
+export type { WebExecutionOptions } from './runtime/web/index.js';
 export { normalizePromptInput } from './prompt.js';
 export type { PromptHandler } from './prompt.js';
 export { installHostBlocks } from './run/host-blocks.js';
@@ -77,6 +85,31 @@ export {
 export type { FxSettings, SecuritySettings, LibrarySetting } from './config.js';
 export { validateConfigText, validateConfigObject, closestKey, formatConfigDiagnostic } from './config-diagnostics.js';
 export type { ConfigDiagnostic } from './config-diagnostics.js';
+export {
+  CONFIG_KEYS,
+  CONFIG_TOP_LEVEL_KEYS,
+  CONFIG_TOP_LEVEL_ALIASES,
+  CONFIG_PROJECT_KEYS,
+  CONFIG_PROJECT_ALIASES,
+  CONFIG_FX_KEYS,
+  CONFIG_VENDOR_KEYS,
+  CONFIG_LINT_KEYS,
+  CONFIG_LINT_LEVELS,
+  CONFIG_LINT_LEVEL_ALIASES,
+  CONFIG_SECURITY_KEYS,
+  CONFIG_SECURITY_MODES,
+  CONFIG_TEST_KEYS,
+  CONFIG_RUN_KEYS,
+} from './config-schema.js';
+export {
+  RULES as LINT_RULES,
+  PRESETS as LINT_PRESETS,
+  PRESET_NAMES as LINT_PRESET_NAMES,
+  CATEGORIES as LINT_CATEGORIES,
+  SEVERITIES as LINT_SEVERITIES,
+  META_RULE_IDS as LINT_META_RULE_IDS,
+} from './lint/rules.js';
+export type { Rule as LintRule } from './lint/rules.js';
 export {
   LIBRARY_ROOT,
   normalizeLibrariesOption,

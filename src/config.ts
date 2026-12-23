@@ -18,7 +18,8 @@ import {
   resolveOptionalFeatureFile,
 } from './feature-registry.js';
 import { DEFAULT_LINT, normalizeLintConfig } from './lint/config.js';
-import { closestKey, validateConfigText } from './config-diagnostics.js';
+import { closestKey, validateConfigText, yamlConfigError } from './config-diagnostics.js';
+import { CONFIG_RUN_KEYS, CONFIG_SECURITY_KEYS, CONFIG_SECURITY_MODES, CONFIG_TEST_KEYS } from './config-schema.js';
 
 export { DEFAULT_VENDOR_DIR };
 
@@ -175,12 +176,12 @@ export function normalizeTestConfig(value: any) {
   if (value === true) return { enabled: true, ...DEFAULT_TESTS };
   if (!isPlainObject(value)) throw new Error(`${configFilename()}: fx.tests must be true, false, or a mapping`);
 
-  const unknown = Object.keys(value).filter((key) => key !== 'enabled' && !Object.hasOwn(DEFAULT_TESTS, key));
+  const unknown = Object.keys(value).filter((key) => !CONFIG_TEST_KEYS.includes(key));
   if (unknown.length)
     throw new Error(
       `${configFilename()}: unknown fx.tests setting(s): ${unknown
         .map((key) => `"${key}"`)
-        .join(', ')}${unknownSettingHint(unknown[0] as string, ['enabled', ...Object.keys(DEFAULT_TESTS)])}`,
+        .join(', ')}${unknownSettingHint(unknown[0] as string, CONFIG_TEST_KEYS)}`,
     );
 
   // A mapping may stay in the file while the feature is off, so switching it
@@ -231,12 +232,12 @@ export function normalizeRunConfig(value: any) {
   if (value === true) return { enabled: true, ...DEFAULT_RUN };
   if (!isPlainObject(value)) throw new Error(`${configFilename()}: fx.run must be true, false, or a mapping`);
 
-  const unknown = Object.keys(value).filter((key) => key !== 'enabled' && !Object.hasOwn(DEFAULT_RUN, key));
+  const unknown = Object.keys(value).filter((key) => !CONFIG_RUN_KEYS.includes(key));
   if (unknown.length)
     throw new Error(
       `${configFilename()}: unknown fx.run setting(s): ${unknown
         .map((key) => `"${key}"`)
-        .join(', ')}${unknownSettingHint(unknown[0] as string, ['enabled', ...Object.keys(DEFAULT_RUN)])}`,
+        .join(', ')}${unknownSettingHint(unknown[0] as string, CONFIG_RUN_KEYS)}`,
     );
 
   // See normalizeTestConfig: a disabled mapping keeps its settings.
@@ -664,12 +665,12 @@ export function normalizeSecurity(
   const security = { ...DEFAULT_SECURITY };
   if (raw == null) return security;
   if (!isPlainObject(raw)) throw makeError('fx.security must be a mapping');
-  const unknown = Object.keys(raw).filter((key) => !['network', 'filesystem', 'extensions'].includes(key));
+  const unknown = Object.keys(raw).filter((key) => !CONFIG_SECURITY_KEYS.includes(key));
   if (unknown.length)
     throw makeError(
       `unknown fx.security setting(s): ${unknown.map((key) => `"${key}"`).join(', ')}${unknownSettingHint(
         unknown[0] as string,
-        ['network', 'filesystem', 'extensions'],
+        CONFIG_SECURITY_KEYS,
       )}`,
     );
   if (raw.network !== undefined) {
@@ -681,7 +682,7 @@ export function normalizeSecurity(
     security.filesystem = raw.filesystem;
   }
   if (raw.extensions !== undefined) {
-    if (raw.extensions !== 'sandboxed' && raw.extensions !== 'unsandboxed')
+    if (!CONFIG_SECURITY_MODES.includes(raw.extensions))
       throw makeError('fx.security.extensions must be "sandboxed" or "unsandboxed"');
     security.extensions = raw.extensions;
   }
@@ -735,7 +736,12 @@ export function normalizeFx(raw: Record<string, any> = {}) {
  * @returns {{project: typeof DEFAULT_PROJECT, fx: typeof DEFAULT_FX, package: typeof DEFAULT_PACKAGE, vendor: object[], vendorDir: string, raw: object}}
  */
 export function parseConfig(text: string) {
-  const raw = (yaml.load(text) || {}) as Record<string, any>;
+  let raw: Record<string, any>;
+  try {
+    raw = (yaml.load(text) || {}) as Record<string, any>;
+  } catch (error) {
+    throw yamlConfigError(error, configFilename());
+  }
   if (typeof raw !== 'object' || Array.isArray(raw))
     throw new Error(`${configFilename()} must contain a mapping at the top level`);
   const diagnostics = validateConfigText(text, { file: configFilename() });

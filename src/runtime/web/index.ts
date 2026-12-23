@@ -13,7 +13,7 @@ import { prepareExecution } from '../../project-api.js';
 import { loadProduct } from '../../product.js';
 import { testFailureReport, runFailureResult } from '../report.js';
 import type { FileSet } from '../../project-files.js';
-import type { PromptInput } from '../options.js';
+import type { PromptInput, TestSelectionInput } from '../options.js';
 import { normalizePromptInput } from '../../prompt.js';
 import { EndpointBroker } from '../../run/endpoints/broker.js';
 import { normalizeEndpointPolicy } from '../../run/endpoints/grants.js';
@@ -27,6 +27,8 @@ import type {
 
 export interface WebExecutionOptions {
   filter?: string;
+  /** Exact test names (or file/name pairs). Takes precedence over `filter`. */
+  testSelection?: TestSelectionInput[];
   entry?: string;
   files?: string[];
   timeout?: number;
@@ -59,12 +61,19 @@ export interface WebExecutionOptions {
   endpointGrants?: EndpointGrants;
   endpointLimits?: Partial<EndpointLimits>;
   endpointHost?: EndpointHostAdapter;
+  /** Worker script URL. Ignored when `createWorker` is set. */
+  workerUrl?: string | URL;
+  /** Create the execution worker directly. Takes precedence over `workerUrl`. */
+  createWorker?: () => Worker;
+  /** URL of the PenguinMod VM bundle loaded inside the worker. */
+  vmBundleUrl?: string | URL;
 }
 
 function serializableOptions(options: WebExecutionOptions): Record<string, any> {
   const out: Record<string, any> = {};
   for (const key of [
     'filter',
+    'testSelection',
     'entry',
     'files',
     'timeout',
@@ -128,7 +137,9 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
     path: projectRelativePath(file),
     bytes: encodeBase64Bytes(prepared.fs.readBytes(file)),
   }));
-  const worker = new Worker(defaultWorkerUrl(), { type: 'module' });
+  const worker = options.createWorker
+    ? options.createWorker()
+    : new Worker(options.workerUrl ?? defaultWorkerUrl(), { type: 'module' });
   const id = `fx-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
   const sessionId = `fx-endpoint-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -297,6 +308,7 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
         loaded: prepared.loaded,
         extensionState: prepared.extensionState,
         options: serializableOptions(options),
+        ...(options.vmBundleUrl != null ? { vmBundleUrl: String(options.vmBundleUrl) } : {}),
         product: loadProduct(),
         ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
         ...(port2 ? { port: port2 } : {}),
