@@ -61,8 +61,7 @@ async function handle(request: any): Promise<void> {
     if (request.protocol !== WEB_WORKER_PROTOCOL) {
       if (exactSelectionRequested)
         throw new Error('Exact test selection needs a newer worker protocol; update the worker script');
-      if (vmBundleRequested)
-        throw new Error('vmBundleUrl needs a newer worker protocol; update the worker script');
+      if (vmBundleRequested) throw new Error('vmBundleUrl needs a newer worker protocol; update the worker script');
     }
     if (request.product != null) setProduct(request.product);
     if (request.vmBundleUrl != null) {
