@@ -323,16 +323,29 @@ async function loadBundleInWorker(url: string | URL): Promise<void> {
   new Function(`${source}\n;globalThis.FXVM = FXVM;`)();
 }
 
+let loadedVmUrl: string | null = null;
+
 /** Load the packaged VM bundle into the current page or worker. */
 export async function loadVendoredVm(options: VendoredVmOptions = {}): Promise<void> {
-  if (typeof vmExportsOrNull()?.VirtualMachine === 'function') return;
-  const url = options.url ?? vendoredVmUrl();
+  const requestedUrl = options.url != null ? String(options.url) : null;
+  if (typeof vmExportsOrNull()?.VirtualMachine === 'function') {
+    if (requestedUrl != null && loadedVmUrl !== requestedUrl) {
+      throw new Error(
+        loadedVmUrl == null
+          ? `A PenguinMod VM bundle is already loaded and cannot be replaced with ${requestedUrl} in the same worker`
+          : `The PenguinMod VM bundle is already loaded from ${loadedVmUrl}; cannot load ${requestedUrl} in the same worker`,
+      );
+    }
+    return;
+  }
+  const url = requestedUrl ?? String(vendoredVmUrl());
   if (typeof document === 'undefined') {
     await loadBundleInWorker(url);
   } else {
     await loadClassicScript(url);
   }
   vmExports();
+  loadedVmUrl = url;
 }
 
 /**

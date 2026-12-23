@@ -477,6 +477,31 @@ test('test() runs project tests in the Node child runtime', async () => {
   assert.equal(report.counts.passed, 1);
 });
 
+test('test() exact testSelection selects only the named tests', async () => {
+  const files = [
+    ...simpleProject,
+    {
+      path: 'test/score.test.tfx',
+      text: 'test "score" {\n    start();\n    step(2);\n    expect state.variable("score") == 1;\n}\ntest "score increases on green flag" {\n    start();\n    step(2);\n    expect state.variable("score") == 1;\n}\n',
+    },
+  ];
+  const byFile = await runTests(files, {
+    timeout: 3000,
+    testSelection: [{ file: 'test/score.test.tfx', name: 'score' }],
+  });
+  assert.equal(byFile.ok, true);
+  assert.equal(byFile.counts.tests, 1);
+  assert.equal(byFile.tests[0]?.name, 'score');
+
+  const byName = await runTests(files, {
+    timeout: 3000,
+    testSelection: ['score increases on green flag'],
+  });
+  assert.equal(byName.ok, true);
+  assert.equal(byName.counts.tests, 1);
+  assert.equal(byName.tests[0]?.name, 'score increases on green flag');
+});
+
 test('test() runs sandboxed project extensions', async () => {
   const files = [
     {

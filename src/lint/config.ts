@@ -6,6 +6,7 @@
  * dependencies), so configuration loading stays side-effect free.
  */
 
+import { CONFIG_LINT_KEYS, CONFIG_LINT_LEVEL_ALIASES } from '../config-schema.js';
 import { META_RULE_IDS, PRESET_NAMES, PRESETS, RULES, ruleById } from './rules.js';
 
 /** Default lint settings when the config file has no `lint:` block. */
@@ -19,14 +20,6 @@ export const DEFAULT_LINT: LintConfig = {
   rules: {},
 };
 
-const SEVERITY_ALIASES: Record<string, 'error' | 'warning' | 'off'> = {
-  error: 'error',
-  warn: 'warning',
-  warning: 'warning',
-  off: 'off',
-  none: 'off',
-};
-
 /**
  * Normalize a severity string.
  * @param {unknown} value
@@ -34,7 +27,8 @@ const SEVERITY_ALIASES: Record<string, 'error' | 'warning' | 'off'> = {
  */
 export function normalizeSeverity(value: unknown): 'error' | 'warning' | 'off' | null {
   if (typeof value !== 'string') return null;
-  return SEVERITY_ALIASES[value.trim().toLowerCase()] ?? null;
+  const key = value.trim().toLowerCase() as keyof typeof CONFIG_LINT_LEVEL_ALIASES;
+  return CONFIG_LINT_LEVEL_ALIASES[key] ?? null;
 }
 
 /**
@@ -52,7 +46,7 @@ export function normalizeLintConfig(
   if (raw == null) return lint;
   if (typeof raw !== 'object' || Array.isArray(raw)) throw makeError('fx.lint must be a mapping');
 
-  const unknownKeys = Object.keys(raw).filter((key) => !['extends', 'rules'].includes(key));
+  const unknownKeys = Object.keys(raw).filter((key) => !CONFIG_LINT_KEYS.includes(key));
   if (unknownKeys.length)
     throw makeError(`unknown fx.lint setting(s): ${unknownKeys.map((key) => `"${key}"`).join(', ')}`);
 

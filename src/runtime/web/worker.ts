@@ -10,6 +10,7 @@ import { EndpointClient } from '../../run/endpoints/client.js';
 import { installVendoredVm } from '../../vm.js';
 import { setProjectLoader } from '../types.js';
 import { loadProjectInVm } from '../../vm.js';
+import { WEB_WORKER_FEATURES, WEB_WORKER_PROTOCOL } from './protocol.js';
 
 const scope: any = globalThis as any;
 
@@ -22,7 +23,28 @@ let ready: Promise<void> | null = null;
 
 scope.addEventListener('message', (event: MessageEvent) => {
   const request = event.data;
-  if (!request || request.type !== 'fx-execute') return;
+  if (!request) return;
+  if (request.type === 'fx-hello') {
+    if (request.protocol !== WEB_WORKER_PROTOCOL) {
+      scope.postMessage({
+        type: 'fx-error',
+        id: request.id,
+        error: {
+          name: 'Error',
+          message: `Unsupported worker protocol ${request.protocol ?? 'none'}; this worker supports ${WEB_WORKER_PROTOCOL}`,
+        },
+      });
+      return;
+    }
+    scope.postMessage({
+      type: 'fx-ready',
+      id: request.id,
+      protocol: WEB_WORKER_PROTOCOL,
+      features: WEB_WORKER_FEATURES,
+    });
+    return;
+  }
+  if (request.type !== 'fx-execute') return;
   void handle(request);
 });
 
@@ -30,9 +52,24 @@ async function handle(request: any): Promise<void> {
   const { id, mode, files } = request;
   const post = (message: any) => scope.postMessage({ ...message, id });
   try {
+    const options = request.options ?? {};
+    const exactSelectionRequested = Array.isArray(options.testSelection) && options.testSelection.length > 0;
+    const vmBundleRequested = request.vmBundleUrl != null;
+    if (request.protocol != null && request.protocol !== WEB_WORKER_PROTOCOL) {
+      throw new Error(`Unsupported worker protocol ${request.protocol}; this worker supports ${WEB_WORKER_PROTOCOL}`);
+    }
+    if (request.protocol !== WEB_WORKER_PROTOCOL) {
+      if (exactSelectionRequested)
+        throw new Error('Exact test selection needs a newer worker protocol; update the worker script');
+      if (vmBundleRequested) throw new Error('vmBundleUrl needs a newer worker protocol; update the worker script');
+    }
     if (request.product != null) setProduct(request.product);
-    ready ??= install();
-    await ready;
+    if (request.vmBundleUrl != null) {
+      await installVendoredVm({ url: request.vmBundleUrl });
+    } else {
+      ready ??= install();
+      await ready;
+    }
     const { fs: projectFs } = createProjectFileSet(
       (files ?? []).map((file: any) => ({
         path: file.path,
@@ -76,7 +113,7 @@ async function handle(request: any): Promise<void> {
     };
     if (mode === 'run') {
       const result = await runRuns({
-        ...(request.options ?? {}),
+        ...options,
         fs: projectFs,
         loaded: request.loaded,
         extensionState: request.extensionState,
@@ -93,7 +130,7 @@ async function handle(request: any): Promise<void> {
       post({ type: 'fx-result', result });
     } else {
       const result = await runTests({
-        ...(request.options ?? {}),
+        ...options,
         fs: projectFs,
         loaded: request.loaded,
         extensionState: request.extensionState,

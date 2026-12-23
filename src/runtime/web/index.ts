@@ -13,10 +13,11 @@ import { prepareExecution } from '../../project-api.js';
 import { loadProduct } from '../../product.js';
 import { testFailureReport, runFailureResult } from '../report.js';
 import type { FileSet } from '../../project-files.js';
-import type { PromptInput } from '../options.js';
+import type { PromptInput, TestSelectionInput } from '../options.js';
 import { normalizePromptInput } from '../../prompt.js';
 import { EndpointBroker } from '../../run/endpoints/broker.js';
 import { normalizeEndpointPolicy } from '../../run/endpoints/grants.js';
+import { WEB_WORKER_PROTOCOL } from './protocol.js';
 import type {
   EndpointGrants,
   EndpointHostAdapter,
@@ -27,6 +28,8 @@ import type {
 
 export interface WebExecutionOptions {
   filter?: string;
+  /** Exact test names (or file/name pairs). Takes precedence over `filter`. */
+  testSelection?: TestSelectionInput[];
   entry?: string;
   files?: string[];
   timeout?: number;
@@ -59,12 +62,22 @@ export interface WebExecutionOptions {
   endpointGrants?: EndpointGrants;
   endpointLimits?: Partial<EndpointLimits>;
   endpointHost?: EndpointHostAdapter;
+  /** Worker script URL. Ignored when `createWorker` is set. */
+  workerUrl?: string | URL;
+  /**
+   * Create the execution worker directly. Takes precedence over `workerUrl`.
+   * The runtime takes ownership and terminates the worker when the call ends, so return a new worker for each call.
+   */
+  createWorker?: () => Worker;
+  /** URL of the PenguinMod VM bundle loaded inside the worker. */
+  vmBundleUrl?: string | URL;
 }
 
 function serializableOptions(options: WebExecutionOptions): Record<string, any> {
   const out: Record<string, any> = {};
   for (const key of [
     'filter',
+    'testSelection',
     'entry',
     'files',
     'timeout',
@@ -90,6 +103,18 @@ function defaultWorkerUrl(): URL {
   // alone instead of copying a source asset at build time.
   const base = import.meta.url;
   return new URL('./worker.js', base);
+}
+
+const claimedWorkers = new WeakSet<Worker>();
+const HANDSHAKE_TIMEOUT_MS = 5000;
+
+function claimWorker(worker: Worker): Worker {
+  if (claimedWorkers.has(worker))
+    throw new Error(
+      'The execution worker is already in use. createWorker must return a new Worker for each call because the runtime terminates it.',
+    );
+  claimedWorkers.add(worker);
+  return worker;
 }
 
 export async function execute(mode: 'test' | 'run', files: FileSet, options: WebExecutionOptions = {}): Promise<any> {
@@ -128,8 +153,13 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
     path: projectRelativePath(file),
     bytes: encodeBase64Bytes(prepared.fs.readBytes(file)),
   }));
-  const worker = new Worker(defaultWorkerUrl(), { type: 'module' });
+  const worker = options.createWorker
+    ? claimWorker(options.createWorker())
+    : new Worker(options.workerUrl ?? defaultWorkerUrl(), { type: 'module' });
   const id = `fx-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const exactSelectionRequested = Array.isArray(options.testSelection) && options.testSelection.length > 0;
+  const vmBundleRequested = options.vmBundleUrl != null;
+  const handshakeRequested = exactSelectionRequested || vmBundleRequested;
 
   const sessionId = `fx-endpoint-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let broker: EndpointBroker | null = null;
@@ -173,6 +203,7 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
     }
   }
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   if (hardTimeout != null) {
     timer = setTimeout(() => {
       fail(new Error(`Project ${mode} timed out after ${hardTimeout}ms`));
@@ -182,6 +213,8 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
   const stopAll = () => {
     if (timer) clearTimeout(timer);
     timer = null;
+    if (handshakeTimer) clearTimeout(handshakeTimer);
+    handshakeTimer = null;
     options.signal?.removeEventListener('abort', abort);
     if (port1) {
       port1.onmessage = null;
@@ -223,9 +256,54 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
       return;
     }
     options.signal?.addEventListener('abort', abort, { once: true });
+    let executeSent = false;
+    const submitExecute = () => {
+      if (executeSent) return;
+      executeSent = true;
+      worker.postMessage(
+        {
+          type: 'fx-execute',
+          id,
+          protocol: WEB_WORKER_PROTOCOL,
+          mode,
+          files: serializedFiles,
+          loaded: prepared.loaded,
+          extensionState: prepared.extensionState,
+          options: serializableOptions(options),
+          ...(options.vmBundleUrl != null ? { vmBundleUrl: String(options.vmBundleUrl) } : {}),
+          product: loadProduct(),
+          ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
+          ...(port2 ? { port: port2 } : {}),
+        },
+        port2 ? [port2] : [],
+      );
+    };
     worker.addEventListener('message', (event: MessageEvent) => {
       const message = event.data;
       if (!message || message.id !== id) return;
+      if (message.type === 'fx-ready') {
+        if (settled || executeSent) return;
+        if (handshakeTimer) clearTimeout(handshakeTimer);
+        handshakeTimer = null;
+        if (message.protocol !== WEB_WORKER_PROTOCOL) {
+          fail(
+            new Error(
+              `This execution worker uses protocol ${message.protocol ?? 'none'}; this runtime needs protocol ${WEB_WORKER_PROTOCOL}`,
+            ),
+          );
+          return;
+        }
+        if (exactSelectionRequested && message.features?.exactTestSelection !== true) {
+          fail(new Error('This execution worker does not support exact test selection; update the worker script'));
+          return;
+        }
+        if (vmBundleRequested && message.features?.vmBundleUrl !== true) {
+          fail(new Error('This execution worker does not support vmBundleUrl; update the worker script'));
+          return;
+        }
+        submitExecute();
+        return;
+      }
       if (message.type === 'fx-event') {
         options.onEvent?.(message.event);
       } else if (message.type === 'fx-result') {
@@ -288,21 +366,19 @@ export async function execute(mode: 'test' | 'run', files: FileSet, options: Web
       const error = event instanceof Error ? event : new Error(String((event as any).message ?? event));
       void closeBroker().finally(() => reject(error));
     });
-    worker.postMessage(
-      {
-        type: 'fx-execute',
-        id,
-        mode,
-        files: serializedFiles,
-        loaded: prepared.loaded,
-        extensionState: prepared.extensionState,
-        options: serializableOptions(options),
-        product: loadProduct(),
-        ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
-        ...(port2 ? { port: port2 } : {}),
-      },
-      port2 ? [port2] : [],
-    );
+    if (handshakeRequested) {
+      handshakeTimer = setTimeout(() => {
+        handshakeTimer = null;
+        fail(
+          new Error(
+            'The execution worker did not answer the protocol handshake; the worker script is too old or does not support this runtime',
+          ),
+        );
+      }, HANDSHAKE_TIMEOUT_MS);
+      worker.postMessage({ type: 'fx-hello', id, protocol: WEB_WORKER_PROTOCOL });
+    } else {
+      submitExecute();
+    }
   });
 }
 

@@ -6,6 +6,28 @@ import {
   buildProject,
   checkProject,
   compileProject,
+  CONFIG_KEYS,
+  CONFIG_FX_KEYS,
+  CONFIG_LINT_KEYS,
+  CONFIG_LINT_LEVELS,
+  CONFIG_PROJECT_ALIASES,
+  CONFIG_PROJECT_KEYS,
+  CONFIG_RUN_KEYS,
+  CONFIG_SECURITY_KEYS,
+  CONFIG_SECURITY_MODES,
+  CONFIG_TEST_KEYS,
+  CONFIG_TOP_LEVEL_ALIASES,
+  CONFIG_TOP_LEVEL_KEYS,
+  CONFIG_VENDOR_KEYS,
+  DEFAULT_RUN,
+  DEFAULT_TESTS,
+  LINT_CATEGORIES,
+  LINT_META_RULE_IDS,
+  LINT_PRESET_NAMES,
+  LINT_PRESETS,
+  LINT_RULES,
+  LINT_SEVERITIES,
+  parseConfigText,
   createMemoryFs,
   createProjectSession,
   detectExtensionCapabilities,
@@ -432,6 +454,62 @@ test('config diagnostics report unknown keys, legacy keys and did-you-mean hints
       ]),
     /Did you mean "timeout"/,
   );
+});
+
+test('lint and config metadata are exported for editor hosts', () => {
+  assert.ok(Object.keys(LINT_RULES).length > 0);
+  assert.ok(LINT_RULES.FX201);
+  assert.equal(LINT_RULES.FX201.category, 'names');
+  assert.equal(LINT_CATEGORIES.names, 'Names and scope');
+  assert.ok(LINT_SEVERITIES.includes('warning'));
+  assert.ok(LINT_PRESET_NAMES.includes('recommended'));
+  assert.ok(LINT_PRESETS.recommended.includes('FX201'));
+  assert.ok(LINT_META_RULE_IDS.includes('FX000'));
+
+  assert.ok(CONFIG_TOP_LEVEL_KEYS.includes('project'));
+  assert.equal(CONFIG_TOP_LEVEL_ALIASES.name, 'project.name');
+  assert.ok(CONFIG_PROJECT_KEYS.includes('interpolation'));
+  assert.equal(CONFIG_PROJECT_ALIASES.interpolate, 'interpolation');
+  assert.ok(CONFIG_FX_KEYS.includes('libraries'));
+  assert.ok(CONFIG_VENDOR_KEYS.includes('url'));
+  assert.deepEqual(CONFIG_LINT_KEYS, ['extends', 'rules']);
+  assert.ok(CONFIG_LINT_LEVELS.includes('off'));
+  assert.ok(CONFIG_SECURITY_KEYS.includes('extensions'));
+  assert.ok(CONFIG_SECURITY_MODES.includes('unsandboxed'));
+  assert.deepEqual(CONFIG_TEST_KEYS, ['enabled', ...Object.keys(DEFAULT_TESTS)]);
+  assert.deepEqual(CONFIG_RUN_KEYS, ['enabled', ...Object.keys(DEFAULT_RUN)]);
+  for (const key of ['project', 'fx', 'vendor', 'lint', 'security', 'tests', 'run']) {
+    assert.ok(Array.isArray(CONFIG_KEYS[key]));
+  }
+});
+
+test('YAML parse errors include line and column in diagnostics and project checks', async () => {
+  const text = 'project:\n  name: [\n';
+  const diagnostics = validateConfigText(text, { file: 'fx.yml' });
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].severity, 'error');
+  assert.equal(diagnostics[0].code, 'FX000');
+  assert.equal(diagnostics[0].file, 'fx.yml');
+  assert.equal(diagnostics[0].line, 3);
+  assert.equal(diagnostics[0].column, 1);
+  assert.match(diagnostics[0].message, /Invalid YAML/);
+
+  assert.throws(
+    () => parseConfigText(text),
+    (error) => error.code === 'FX000' && error.line === 3 && error.column === 1 && /Invalid YAML/.test(error.message),
+  );
+
+  const checked = await checkProject([
+    { path: 'fx.yml', text },
+    { path: 'src/main.tfx', text: simpleProject[1].text },
+  ]);
+  const configError = checked.diagnostics.find((diagnostic) => diagnostic.code === 'FX000');
+  assert.ok(configError);
+  assert.equal(configError.severity, 'error');
+  assert.equal(configError.file, 'fx.yml');
+  assert.equal(configError.line, 3);
+  assert.equal(configError.column, 1);
+  assert.match(configError.message, /Invalid YAML/);
 });
 
 test('build manifests are deterministic and verifyBuild reports mismatches', async () => {
