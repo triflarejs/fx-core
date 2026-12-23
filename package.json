@@ -1,6 +1,6 @@
 {
   "name": "@triflarejs/fx-core",
-  "version": "1.2.0-alpha.1",
+  "version": "1.2.0-beta.1",
   "description": "The core engine of Triflare Fx, the text-to-PenguinMod compiler.",
   "keywords": [
     "triflare",
