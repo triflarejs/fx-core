@@ -23,6 +23,7 @@ Triflare Fx projects need a compiler, analyzer, and headless runtime that behave
 - **Deterministic builds:** Compile a project to PenguinMod project JSON, asset bytes, and an `.sb3` archive. Stable IDs are on by default, so the same input gives the same output.
 - **Project checks:** Check config, source, extensions, tests, and run files. `checkProject` returns diagnostics instead of throwing for project errors.
 - **Incremental sessions:** `createProjectSession` caches compile, build, and check results, and skips unchanged inputs.
+- **Liquid Compile cache:** Per-file and per-target caches skip untouched sprites and only recheck targets whose dependencies changed. Use the in-memory cache for dev sessions, or `.fx-cache/` in Node builds.
 - **Extensions:** Inspect built-in, local, remote, and data-URI extensions. Audit extension capabilities and keep lock entries for extension sources.
 - **Archives and inspection:** Pack, unpack, decompile, diff, merge, and verify builds with a manifest.
 - **Headless tests and runs:** Run `.test.tfx` tests and `.run.tfx` entries in an isolated Node child process or a browser worker. Runs support deterministic seeds and ticks, timeouts, cancellation, prompt callbacks, and explicit endpoint grants.
@@ -71,6 +72,18 @@ if (!report.ok) {
 const { archive } = await buildProject(files);
 await writeFile('build/demo.sb3', archive);
 ```
+
+For repeat Node builds, keep a disk cache under the project's `.fx-cache/` directory:
+
+```ts
+import { buildProject } from '@triflarejs/fx-core';
+import { createFileCompileCache } from '@triflarejs/fx-core/runtime/node';
+
+const cache = createFileCompileCache('/path/to/project');
+await buildProject(files, { cache });
+```
+
+Pass `noCache: true` to ignore and skip cache writes for one build. Pass `timings` to collect per-stage durations.
 
 ### Test and run
 

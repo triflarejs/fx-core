@@ -1062,10 +1062,12 @@ __webpack_require__.d(__webpack_exports__, {
 /* import */ var _base64_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/base64.js");
 /* import */ var _project_files_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/project-files.js");
 /* import */ var _project_api_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/project-api.js");
+/* import */ var _product_js__rspack_import_8 = /*#__PURE__*/ __webpack_require__("./dist/product.js");
 /* import */ var _report_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/runtime/report.js");
 /* import */ var _prompt_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/prompt.js");
 /* import */ var _run_endpoints_broker_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/run/endpoints/broker.js");
 /* import */ var _run_endpoints_grants_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/run/endpoints/grants.js");
+/* import */ var _protocol_js__rspack_import_7 = /*#__PURE__*/ __webpack_require__("./dist/runtime/web/protocol.js");
 /**
  * Browser runtime for `test()` and `run()`.
  *
@@ -1082,10 +1084,13 @@ __webpack_require__.d(__webpack_exports__, {
 
 
 
+
+
 function serializableOptions(options) {
     const out = {};
     for (const key of [
         'filter',
+        'testSelection',
         'entry',
         'files',
         'timeout',
@@ -1111,6 +1116,14 @@ function defaultWorkerUrl() {
     // alone instead of copying a source asset at build time.
     const base = import.meta.url;
     return new URL('./worker.js', base);
+}
+const claimedWorkers = new WeakSet();
+const HANDSHAKE_TIMEOUT_MS = 5000;
+function claimWorker(worker) {
+    if (claimedWorkers.has(worker))
+        throw new Error('The execution worker is already in use. createWorker must return a new Worker for each call because the runtime terminates it.');
+    claimedWorkers.add(worker);
+    return worker;
 }
 async function execute(mode, files, options = {}) {
     let prepared;
@@ -1147,8 +1160,13 @@ async function execute(mode, files, options = {}) {
         path: _project_files_js__rspack_import_4.projectRelativePath(file),
         bytes: _base64_js__rspack_import_5.encodeBase64Bytes(prepared.fs.readBytes(file)),
     }));
-    const worker = new Worker(defaultWorkerUrl(), { type: 'module' });
+    const worker = options.createWorker
+        ? claimWorker(options.createWorker())
+        : new Worker(options.workerUrl ?? defaultWorkerUrl(), { type: 'module' });
     const id = `fx-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const exactSelectionRequested = Array.isArray(options.testSelection) && options.testSelection.length > 0;
+    const vmBundleRequested = options.vmBundleUrl != null;
+    const handshakeRequested = exactSelectionRequested || vmBundleRequested;
     const sessionId = `fx-endpoint-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     let broker = null;
     let port1 = null;
@@ -1192,6 +1210,7 @@ async function execute(mode, files, options = {}) {
         }
     }
     let timer = null;
+    let handshakeTimer = null;
     if (hardTimeout != null) {
         timer = setTimeout(() => {
             fail(new Error(`Project ${mode} timed out after ${hardTimeout}ms`));
@@ -1202,6 +1221,9 @@ async function execute(mode, files, options = {}) {
         if (timer)
             clearTimeout(timer);
         timer = null;
+        if (handshakeTimer)
+            clearTimeout(handshakeTimer);
+        handshakeTimer = null;
         options.signal?.removeEventListener('abort', abort);
         if (port1) {
             port1.onmessage = null;
@@ -1244,10 +1266,51 @@ async function execute(mode, files, options = {}) {
             return;
         }
         options.signal?.addEventListener('abort', abort, { once: true });
+        let executeSent = false;
+        const submitExecute = () => {
+            if (executeSent)
+                return;
+            executeSent = true;
+            worker.postMessage({
+                type: 'fx-execute',
+                id,
+                protocol: _protocol_js__rspack_import_7.WEB_WORKER_PROTOCOL,
+                mode,
+                files: serializedFiles,
+                loaded: prepared.loaded,
+                extensionState: prepared.extensionState,
+                options: serializableOptions(options),
+                ...(options.vmBundleUrl != null ? { vmBundleUrl: String(options.vmBundleUrl) } : {}),
+                product: _product_js__rspack_import_8.loadProduct(),
+                ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
+                ...(port2 ? { port: port2 } : {}),
+            }, port2 ? [port2] : []);
+        };
         worker.addEventListener('message', (event) => {
             const message = event.data;
             if (!message || message.id !== id)
                 return;
+            if (message.type === 'fx-ready') {
+                if (settled || executeSent)
+                    return;
+                if (handshakeTimer)
+                    clearTimeout(handshakeTimer);
+                handshakeTimer = null;
+                if (message.protocol !== _protocol_js__rspack_import_7.WEB_WORKER_PROTOCOL) {
+                    fail(new Error(`This execution worker uses protocol ${message.protocol ?? 'none'}; this runtime needs protocol ${_protocol_js__rspack_import_7.WEB_WORKER_PROTOCOL}`));
+                    return;
+                }
+                if (exactSelectionRequested && message.features?.exactTestSelection !== true) {
+                    fail(new Error('This execution worker does not support exact test selection; update the worker script'));
+                    return;
+                }
+                if (vmBundleRequested && message.features?.vmBundleUrl !== true) {
+                    fail(new Error('This execution worker does not support vmBundleUrl; update the worker script'));
+                    return;
+                }
+                submitExecute();
+                return;
+            }
             if (message.type === 'fx-event') {
                 options.onEvent?.(message.event);
             }
@@ -1311,17 +1374,16 @@ async function execute(mode, files, options = {}) {
             const error = event instanceof Error ? event : new Error(String(event.message ?? event));
             void closeBroker().finally(() => reject(error));
         });
-        worker.postMessage({
-            type: 'fx-execute',
-            id,
-            mode,
-            files: serializedFiles,
-            loaded: prepared.loaded,
-            extensionState: prepared.extensionState,
-            options: serializableOptions(options),
-            ...(endpointPolicy ? { endpoint: { sessionId, policy: endpointPolicy } } : {}),
-            ...(port2 ? { port: port2 } : {}),
-        }, port2 ? [port2] : []);
+        if (handshakeRequested) {
+            handshakeTimer = setTimeout(() => {
+                handshakeTimer = null;
+                fail(new Error('The execution worker did not answer the protocol handshake; the worker script is too old or does not support this runtime'));
+            }, HANDSHAKE_TIMEOUT_MS);
+            worker.postMessage({ type: 'fx-hello', id, protocol: _protocol_js__rspack_import_7.WEB_WORKER_PROTOCOL });
+        }
+        else {
+            submitExecute();
+        }
     });
 }
 function testProject(files, options = {}) {
@@ -1331,6 +1393,26 @@ function runProject(files, options = {}) {
     return execute('run', files, options);
 }
 //# sourceMappingURL=index.js.map
+
+},
+"./dist/runtime/web/protocol.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
+__webpack_require__.r(__webpack_exports__);
+__webpack_require__.d(__webpack_exports__, {
+  WEB_WORKER_FEATURES: () => (WEB_WORKER_FEATURES),
+  WEB_WORKER_PROTOCOL: () => (WEB_WORKER_PROTOCOL)
+});
+/**
+ * Page <-> worker message protocol for the browser runtime.
+ *
+ * Both sides import these values so the page can reject an older worker
+ * before it runs a request that the worker cannot honor.
+ */
+const WEB_WORKER_PROTOCOL = 2;
+const WEB_WORKER_FEATURES = {
+    exactTestSelection: true,
+    vmBundleUrl: true,
+};
+//# sourceMappingURL=protocol.js.map
 
 },
 

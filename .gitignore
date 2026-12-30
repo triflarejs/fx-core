@@ -147,3 +147,6 @@ vite.config.ts.timestamp-*
 
 # Rstack CLI cache and hooks
 .rstack/
+
+# Liquid Compile build cache
+.fx-cache/
