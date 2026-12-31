@@ -1,3 +1,15 @@
+## [2.0.0-alpha.1](https://github.com/triflarejs/fx-core/compare/v1.2.0...v2.0.0-alpha.1) (2026-12-31)
+
+### ⚠ BREAKING CHANGES
+
+* generated IDs for blocks, variables, lists, and broadcasts use a new format. Builds are no longer byte-identical to the older compiler. `Compiler` also no longer exposes `varCounter`, `broadcastCounter`, or `idCounter`.
+
+### Features
+
+* add ?? defaults, match, defer, test fakes and seeded generators ([a0b70c5](https://github.com/triflarejs/fx-core/commit/a0b70c54be92a5c9504e9a243f8720306a1eb6fd369a52d584c2e3eb5054ec35))
+* add Liquid Compile caches and stage timings ([ccb3be7](https://github.com/triflarejs/fx-core/commit/ccb3be77e3694b7aa66043ddc558a0ca260d35593f9292154345b7e2a4d370f2))
+* **formatter:** wrap long expressions and preserve include declarations ([cdcd1ad](https://github.com/triflarejs/fx-core/commit/cdcd1ad3fc33a0a31c4ce6c8855e9ec6c8f7394a169789026372602c61b70498))
+
 ## [1.2.0](https://github.com/triflarejs/fx-core/compare/v1.1.0...v1.2.0) (2026-12-23)
 
 ### Features

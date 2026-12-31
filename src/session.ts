@@ -25,6 +25,7 @@ import { DEFAULT_TEST_PATTERN } from './test/pattern.js';
 import { DEFAULT_RUN_PATTERN } from './run/pattern.js';
 import { sha256 } from './sha256.js';
 import type { ParseCache } from './source-resolution.js';
+import { MemoryCompileCache, type CompileCacheStore } from './compile-cache.js';
 
 export interface ProjectSessionUpdate {
   changed: string[];
@@ -41,6 +42,10 @@ export interface ProjectSessionStats {
   buildHits: number;
   checkCalls: number;
   checkHits: number;
+  targetHits: number;
+  targetMisses: number;
+  reusedTargets: string[];
+  recompiledTargets: string[];
 }
 
 export type BuildProjectResult = Awaited<ReturnType<typeof buildProject>>;
@@ -142,7 +147,8 @@ export function createProjectSession(files: FileSet, options: ProjectOperationOp
   const stored = new Map<string, Uint8Array>();
   ingest(stored, files);
   const parseCache: ParseCache = options.parseCache ?? new Map();
-  const sessionOptions: ProjectOperationOptions = { ...options, parseCache };
+  const artifactCache: CompileCacheStore = options.cache ?? new MemoryCompileCache();
+  const sessionOptions: ProjectOperationOptions = { ...options, parseCache, cache: artifactCache };
   const optionsKey = optionSignature(options);
   const stats: ProjectSessionStats = {
     compileCalls: 0,
@@ -151,6 +157,21 @@ export function createProjectSession(files: FileSet, options: ProjectOperationOp
     buildHits: 0,
     checkCalls: 0,
     checkHits: 0,
+    targetHits: 0,
+    targetMisses: 0,
+    reusedTargets: [],
+    recompiledTargets: [],
+  };
+  const noteCache = (result: {
+    cache?: { targetHits: number; targetMisses: number; reusedTargets: string[]; recompiledTargets: string[] };
+  }) => {
+    if (!result.cache) return;
+    stats.targetHits += result.cache.targetHits;
+    stats.targetMisses += result.cache.targetMisses;
+    for (const target of result.cache.reusedTargets)
+      if (!stats.reusedTargets.includes(target)) stats.reusedTargets.push(target);
+    for (const target of result.cache.recompiledTargets)
+      if (!stats.recompiledTargets.includes(target)) stats.recompiledTargets.push(target);
   };
   let version = 1;
   let compileCache: { signature: string; result: CompileProjectResult } | null = null;
@@ -242,6 +263,7 @@ export function createProjectSession(files: FileSet, options: ProjectOperationOp
         return compileCache.result;
       }
       const result = await compileProject(snapshot(), sessionOptions);
+      noteCache(result);
       compileCache = { signature: key, result };
       return result;
     },
@@ -253,6 +275,7 @@ export function createProjectSession(files: FileSet, options: ProjectOperationOp
         return buildCache.result;
       }
       const result = await buildProject(snapshot(), sessionOptions);
+      noteCache(result);
       buildCache = { signature: key, result };
       return result;
     },
@@ -272,6 +295,11 @@ export function createProjectSession(files: FileSet, options: ProjectOperationOp
       buildCache = null;
       checkCache = null;
       parseCache.clear();
+      try {
+        void artifactCache.clear?.();
+      } catch {
+        // Cache cleanup must not make invalidation fail.
+      }
     },
   };
 }

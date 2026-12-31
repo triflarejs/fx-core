@@ -53,7 +53,38 @@ export { parse, parseTokens } from './parser.js';
 export { formatSource } from './formatter.js';
 export { mergePrograms } from './project.js';
 export { Compiler, compile } from './compiler.js';
-export type { CompilerOptions } from './compiler.js';
+export type {
+  CompilerOptions,
+  CompiledTargetResult,
+  CompileTargetSpec,
+  GlobalInterfaceEntry,
+  AssetDependency,
+  TargetBroadcast,
+} from './compiler.js';
+export {
+  COMPILE_CACHE_FORMAT,
+  COMPILER_ABI_VERSION,
+  MemoryCompileCache,
+  CacheAccess,
+  createCompileCacheStats,
+  stableSerialize,
+  stableHash,
+} from './compile-cache.js';
+export type {
+  CompileCacheStore,
+  CompileCacheStats,
+  CachedFileRecord,
+  CachedAssetRecord,
+  CachedTargetRecord,
+  CachedTargetDependencies,
+} from './compile-cache.js';
+export type {
+  CompileTimingEvent,
+  CompileTimingListener,
+  CompileTimingOption,
+  CompileTimingTarget,
+  CompileTimings,
+} from './timing.js';
 export {
   checkProject,
   compileProject,

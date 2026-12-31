@@ -4129,11 +4129,13 @@ __webpack_require__.d(__webpack_exports__, {
 const BLOCK_OWNERS = new Set([
     'Assign',
     'BlockCall',
+    'Defer',
     'Delete',
     'Forever',
     'FunctionDecl',
     'HatDecl',
     'If',
+    'Match',
     'Repeat',
     'Return',
     'TempVarDecl',
@@ -4348,6 +4350,25 @@ function collectScopes(item, scopes, target, stage, indexes, spans) {
             for (const child of item.body)
                 collectScopes(child, scopes, target, stage, indexes, spans);
             break;
+        case 'Defer':
+            addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
+            for (const child of item.body)
+                collectScopes(child, scopes, target, stage, indexes, spans);
+            break;
+        case 'Match': {
+            for (const kase of item.cases || []) {
+                const caseSpan = spans.get(kase) || {};
+                addScope(kase.body, caseSpan.bodyOpen, caseSpan.bodyClose, item, target, stage);
+                for (const child of kase.body)
+                    collectScopes(child, scopes, target, stage, indexes, spans);
+            }
+            if (span.elseOpen) {
+                addScope(item.else, span.elseOpen, span.elseClose, item, target, stage);
+            }
+            for (const child of item.else || [])
+                collectScopes(child, scopes, target, stage, indexes, spans);
+            break;
+        }
         case 'BlockCall':
             if (item.body) {
                 addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
@@ -4367,19 +4388,324 @@ function collectScopes(item, scopes, target, stage, indexes, spans) {
 //# sourceMappingURL=comments.js.map
 
 },
+"./dist/compile-cache.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
+__webpack_require__.r(__webpack_exports__);
+__webpack_require__.d(__webpack_exports__, {
+  COMPILER_ABI_VERSION: () => (COMPILER_ABI_VERSION),
+  COMPILE_CACHE_FORMAT: () => (COMPILE_CACHE_FORMAT),
+  CacheAccess: () => (CacheAccess),
+  MemoryCompileCache: () => (MemoryCompileCache),
+  createCompileCacheStats: () => (createCompileCacheStats),
+  decodeAssetBytes: () => (decodeAssetBytes),
+  encodeAssetBytes: () => (encodeAssetBytes),
+  isCachedAssetRecord: () => (isCachedAssetRecord),
+  isCachedFileRecord: () => (isCachedFileRecord),
+  isCachedTargetRecord: () => (isCachedTargetRecord),
+  stableHash: () => (stableHash),
+  stableSerialize: () => (stableSerialize)
+});
+/* import */ var _base64_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/base64.js");
+/* import */ var _sha256_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/sha256.js");
+/**
+ * Liquid Compile cache records, keys and in-memory storage.
+ *
+ * The cache stores JSON payloads behind a small async store interface. The
+ * browser-safe core ships only the memory store. Node hosts add a disk store.
+ * Every record is schema-checked after parsing; cache data is never trusted.
+ */
+
+
+/** Bump when record shapes or compiler semantics change. */
+const COMPILE_CACHE_FORMAT = 1;
+/** Bump when compiler output changes without an Fx version change. */
+const COMPILER_ABI_VERSION = 1;
+function createCompileCacheStats(enabled = true) {
+    return {
+        enabled,
+        fileHits: 0,
+        fileMisses: 0,
+        targetHits: 0,
+        targetMisses: 0,
+        reusedTargets: [],
+        recompiledTargets: [],
+        recompileReasons: {},
+        cacheErrors: 0,
+    };
+}
+/** Bounded-free in-memory store used by sessions, editors and `fx dev`. */
+class MemoryCompileCache {
+    structured = true;
+    entries = new Map();
+    get(key) {
+        return this.entries.get(key) ?? null;
+    }
+    set(key, value) {
+        this.entries.set(key, value);
+    }
+    delete(key) {
+        this.entries.delete(key);
+    }
+    clear() {
+        this.entries.clear();
+    }
+    prune(keys) {
+        const live = new Set(keys);
+        for (const key of [...this.entries.keys()]) {
+            if (!live.has(key))
+                this.entries.delete(key);
+        }
+    }
+    get size() {
+        return this.entries.size;
+    }
+    keys() {
+        return [...this.entries.keys()].sort();
+    }
+}
+/** Canonical JSON used for keys and hashes. */
+function stableSerialize(value, seen = new Set()) {
+    if (value === undefined)
+        return 'undefined';
+    if (value === null)
+        return 'null';
+    if (typeof value === 'function')
+        return '[function]';
+    if (typeof value === 'bigint')
+        return `${String(value)}n`;
+    if (typeof value === 'string')
+        return JSON.stringify(value);
+    if (typeof value === 'number' || typeof value === 'boolean')
+        return String(value);
+    if (value instanceof Uint8Array)
+        return `bytes:${_sha256_js__rspack_import_0.sha256(value)}`;
+    if (Array.isArray(value))
+        return `[${value.map((item) => stableSerialize(item, seen)).join(',')}]`;
+    if (typeof value === 'object') {
+        if (seen.has(value))
+            return '[circular]';
+        seen.add(value);
+        const entries = Object.entries(value)
+            .filter(([, item]) => typeof item !== 'function')
+            .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+            .map(([key, item]) => `${JSON.stringify(key)}:${stableSerialize(item, seen)}`);
+        seen.delete(value);
+        return `{${entries.join(',')}}`;
+    }
+    return String(value);
+}
+/** SHA-256 of the canonical form of a value. */
+function stableHash(value) {
+    return _sha256_js__rspack_import_0.sha256(stableSerialize(value));
+}
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+function isCachedFileRecord(value) {
+    if (!isPlainObject(value) || value.version !== 1)
+        return false;
+    if (typeof value.path !== 'string' || typeof value.sourceHash !== 'string')
+        return false;
+    return isPlainObject(value.ast) && value.ast.type === 'Program';
+}
+function isCachedAssetRecord(value) {
+    if (!isPlainObject(value) || value.version !== 1)
+        return false;
+    if (typeof value.sha256 !== 'string' || typeof value.base64 !== 'string')
+        return false;
+    const bytes = decodeAssetBytes(value.base64);
+    return Boolean(bytes) && _sha256_js__rspack_import_0.sha256(bytes) === value.sha256;
+}
+function isStringArray(value) {
+    return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+function isCachedProjectTarget(value) {
+    if (!isPlainObject(value))
+        return false;
+    if (typeof value.isStage !== 'boolean' || typeof value.name !== 'string')
+        return false;
+    if (!isPlainObject(value.variables) || !isPlainObject(value.lists) || !isPlainObject(value.broadcasts)) {
+        return false;
+    }
+    if (!isPlainObject(value.blocks) || !isPlainObject(value.comments))
+        return false;
+    if (!Array.isArray(value.costumes) || !Array.isArray(value.sounds))
+        return false;
+    if (typeof value.layerOrder !== 'number' || typeof value.currentCostume !== 'number')
+        return false;
+    for (const block of Object.values(value.blocks)) {
+        if (!isPlainObject(block) || typeof block.opcode !== 'string')
+            return false;
+    }
+    for (const comment of Object.values(value.comments)) {
+        if (!isPlainObject(comment) || typeof comment.text !== 'string')
+            return false;
+    }
+    return true;
+}
+function isCachedTargetRecord(value) {
+    if (!isPlainObject(value) || value.version !== 1)
+        return false;
+    if (!isPlainObject(value.target) || !isCachedProjectTarget(value.targetJson))
+        return false;
+    if (value.target.kind !== 'stage' && value.target.kind !== 'sprite')
+        return false;
+    if (typeof value.target.name !== 'string')
+        return false;
+    if (!isPlainObject(value.sourceMap) || !isPlainObject(value.sourceMap.blocks))
+        return false;
+    for (const location of Object.values(value.sourceMap.blocks)) {
+        if (!isPlainObject(location) || typeof location.file !== 'string' || typeof location.line !== 'number')
+            return false;
+    }
+    if (!Array.isArray(value.globals) || !Array.isArray(value.broadcasts))
+        return false;
+    if (value.globals.some((entry) => !isPlainObject(entry) ||
+        (entry.kind !== 'var' && entry.kind !== 'list') ||
+        typeof entry.id !== 'string' ||
+        typeof entry.name !== 'string')) {
+        return false;
+    }
+    if (value.broadcasts.some((entry) => !isPlainObject(entry) || typeof entry.name !== 'string' || typeof entry.id !== 'string')) {
+        return false;
+    }
+    if (!Array.isArray(value.monitors) || !isStringArray(value.warnings))
+        return false;
+    if (!isStringArray(value.requiredExtensions) || !isStringArray(value.extensionsUsed))
+        return false;
+    if (!isStringArray(value.globalDependencies))
+        return false;
+    if (!isPlainObject(value.assetKeys))
+        return false;
+    if (Object.values(value.assetKeys).some((key) => typeof key !== 'string' || !/^[0-9a-f]{64}$/.test(key))) {
+        return false;
+    }
+    if (!isPlainObject(value.dependencies))
+        return false;
+    if (!isPlainObject(value.dependencies.globals) || !isPlainObject(value.dependencies.extensions))
+        return false;
+    for (const map of [value.dependencies.globals, value.dependencies.extensions]) {
+        if (Object.values(map).some((entry) => typeof entry !== 'string'))
+            return false;
+    }
+    if (!Array.isArray(value.dependencies.assets))
+        return false;
+    if (value.dependencies.assets.some((entry) => !isPlainObject(entry) ||
+        (entry.file !== null && typeof entry.file !== 'string') ||
+        typeof entry.path !== 'string' ||
+        typeof entry.hash !== 'string')) {
+        return false;
+    }
+    return true;
+}
+function encodeAssetBytes(bytes) {
+    return _base64_js__rspack_import_1.encodeBase64Bytes(bytes);
+}
+function decodeAssetBytes(base64) {
+    try {
+        return _base64_js__rspack_import_1.decodeBase64Bytes(base64);
+    }
+    catch {
+        return null;
+    }
+}
+/** Safe cache access with schema checks and corruption cleanup. */
+class CacheAccess {
+    store;
+    stats;
+    usedKeys = new Set();
+    writes = new Map();
+    constructor(store, stats) {
+        this.store = store;
+        this.stats = stats;
+    }
+    get enabled() {
+        return this.store !== null;
+    }
+    recordError() {
+        this.stats.cacheErrors += 1;
+    }
+    async read(key, validate) {
+        if (!this.store)
+            return null;
+        this.usedKeys.add(key);
+        let raw;
+        try {
+            raw = await this.store.get(key);
+        }
+        catch {
+            this.recordError();
+            return null;
+        }
+        if (raw == null)
+            return null;
+        let parsed = raw;
+        if (typeof raw === 'string') {
+            try {
+                parsed = JSON.parse(raw);
+            }
+            catch {
+                await this.remove(key);
+                return null;
+            }
+        }
+        if (!validate(parsed)) {
+            await this.remove(key);
+            return null;
+        }
+        return parsed;
+    }
+    async write(key, value) {
+        if (!this.store)
+            return;
+        this.usedKeys.add(key);
+        const raw = this.store.structured ? value : JSON.stringify(value);
+        const previous = this.writes.get(key) ?? Promise.resolve();
+        const next = previous
+            .catch(() => undefined)
+            .then(async () => {
+            try {
+                await this.store?.set(key, raw);
+            }
+            catch {
+                this.recordError();
+            }
+        });
+        this.writes.set(key, next);
+        await next;
+    }
+    async remove(key) {
+        if (!this.store)
+            return;
+        try {
+            await this.store.delete(key);
+        }
+        catch {
+            this.recordError();
+        }
+    }
+    async flush() {
+        await Promise.all([...this.writes.values()]);
+    }
+}
+//# sourceMappingURL=compile-cache.js.map
+
+},
 "./dist/compiler.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
 __webpack_require__.r(__webpack_exports__);
 __webpack_require__.d(__webpack_exports__, {
   Compiler: () => (Compiler),
   compile: () => (compile)
 });
-/* import */ var _catalog_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/catalog.js");
-/* import */ var _errors_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/errors.js");
-/* import */ var _config_comment_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/config-comment.js");
-/* import */ var _feature_registry_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/feature-registry.js");
-/* import */ var _layout_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/layout.js");
-/* import */ var _sb3_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/sb3.js");
-/* import */ var _source_map_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/source-map.js");
+/* import */ var _catalog_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/catalog.js");
+/* import */ var _errors_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/errors.js");
+/* import */ var _config_comment_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/config-comment.js");
+/* import */ var _feature_registry_js__rspack_import_9 = /*#__PURE__*/ __webpack_require__("./dist/feature-registry.js");
+/* import */ var _layout_js__rspack_import_7 = /*#__PURE__*/ __webpack_require__("./dist/layout.js");
+/* import */ var _sb3_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/sb3.js");
+/* import */ var _source_map_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/source-map.js");
+/* import */ var _timing_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/timing.js");
+/* import */ var _sha256_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/sha256.js");
+/* import */ var _project_files_js__rspack_import_8 = /*#__PURE__*/ __webpack_require__("./dist/project-files.js");
 /**
  * Triflare Fx compiler: AST -> Scratch 3 / PenguinMod project JSON.
  *
@@ -4387,6 +4713,9 @@ __webpack_require__.d(__webpack_exports__, {
  * resolved through `catalog.js`, so adding a new block is a data change rather
  * than a code change.
  */
+
+
+
 
 
 
@@ -4446,6 +4775,15 @@ function blankSvg(width, height, fill = false) {
     const rect = fill ? `<rect width="${width}" height="${height}" fill="#ffffff"/>` : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${rect}</svg>`;
 }
+/** Short stable hash used inside generated IDs. */
+function idHash(value, length = 8) {
+    return _sha256_js__rspack_import_0.sha256(value).slice(0, length);
+}
+function randomSuffix() {
+    return Math.floor(Math.random() * 0x1000000)
+        .toString(16)
+        .padStart(6, '0');
+}
 class Context {
     compiler;
     target;
@@ -4457,6 +4795,7 @@ class Context {
     bodyItems = [];
     targetName = '';
     sprite;
+    defaultHelper = null;
     constructor(compiler, target, isStage) {
         this.compiler = compiler;
         this.target = target;
@@ -4477,19 +4816,29 @@ class Context {
         if (this.lists.has(name))
             return { ...this.lists.get(name), kind: 'list' };
         const global = this.compiler.globals.get(name);
-        if (global)
+        if (global) {
+            if (!this.isStage)
+                this.compiler.recordGlobalDependency(String(global.kind), name);
             return { ...global, kind: global.kind };
+        }
         return null;
     }
     resolveList(name) {
         if (this.lists.has(name))
             return this.lists.get(name);
         const global = this.compiler.globals.get(name);
-        if (global && global.kind === 'list')
+        if (global && global.kind === 'list') {
+            if (!this.isStage)
+                this.compiler.recordGlobalDependency('list', name);
             return global;
+        }
         return null;
     }
 }
+// One merged catalog and one metadata set are shared by every target compiler
+// in a project. Layout also caches its measurements by catalog identity.
+const mergedCatalogCache = new WeakMap();
+const catalogMetadataCache = new WeakMap();
 class Compiler {
     projectConfig;
     loadAsset;
@@ -4507,19 +4856,37 @@ class Compiler {
     monitors;
     globals;
     broadcasts;
-    varCounter;
-    broadcastCounter;
+    usedBroadcastNames;
     stableIds;
-    idCounter;
+    targetScope;
+    targetScopeToken;
+    idCounters;
+    globalDependencies;
+    assetDependencyMap;
     sourceMap;
     currentLoc;
+    deferScopes;
+    tempCounter;
+    recordTiming;
     ctx;
     stageContext;
     stageCtx;
-    constructor({ project, loadAsset, catalog, extensionUrls = {}, configuredExtensions = [], runMode = false, file = '<input>', stableIds = true, } = {}) {
+    constructor({ project, loadAsset, catalog, extensionUrls = {}, configuredExtensions = [], runMode = false, file = '<input>', stableIds = true, recordTiming = undefined, seedBroadcasts = undefined, } = {}) {
         this.projectConfig = project || {};
         this.loadAsset = loadAsset || null;
-        this.catalog = catalog ? { ..._catalog_js__rspack_import_0.CATALOG, ...catalog } : _catalog_js__rspack_import_0.CATALOG;
+        if (catalog && Object.keys(catalog).length > 0) {
+            const cached = mergedCatalogCache.get(catalog);
+            if (cached) {
+                this.catalog = cached;
+            }
+            else {
+                this.catalog = { ..._catalog_js__rspack_import_1.CATALOG, ...catalog };
+                mergedCatalogCache.set(catalog, this.catalog);
+            }
+        }
+        else {
+            this.catalog = _catalog_js__rspack_import_1.CATALOG;
+        }
         this.extensionUrls = extensionUrls;
         this.configuredExtensions = new Set(configuredExtensions.map(String));
         this.runMode = Boolean(runMode);
@@ -4527,49 +4894,81 @@ class Compiler {
         this.file = file;
         /** @type {string[]} Non-fatal problems worth surfacing to the user. */
         this.warnings = [];
-        // opcode -> extension id, derived from the (merged) catalog. This lets
-        // synthesized extension blocks declare an id that isn't inferable from
-        // the opcode prefix alone.
-        this.opcodeExtensions = new Map();
-        for (const entry of Object.values(this.catalog)) {
-            if (entry && entry.extension && entry.opcode)
-                this.opcodeExtensions.set(entry.opcode, entry.extension);
+        // Derived catalog data is cached by catalog identity so compiling one
+        // target at a time does not rescan the catalog for every sprite.
+        let metadata = catalogMetadataCache.get(this.catalog);
+        if (!metadata) {
+            const opcodeExtensions = new Map();
+            const dynamicNextOpcodes = new Set();
+            const runOnlyOpcodes = new Set();
+            for (const entry of Object.values(this.catalog)) {
+                if (entry && entry.extension && entry.opcode)
+                    opcodeExtensions.set(entry.opcode, entry.extension);
+                if (entry && entry.dynamicNext && entry.opcode)
+                    dynamicNextOpcodes.add(entry.opcode);
+                if (entry && entry.runOnly && entry.opcode)
+                    runOnlyOpcodes.add(entry.opcode);
+            }
+            metadata = { opcodeExtensions, dynamicNextOpcodes, runOnlyOpcodes };
+            catalogMetadataCache.set(this.catalog, metadata);
         }
-        // Opcodes whose next-statement connection only exists once a mutation asks
-        // for it (PenguinMod's loop nub), derived from the merged catalog.
-        this.dynamicNextOpcodes = new Set();
-        this.runOnlyOpcodes = new Set();
-        for (const entry of Object.values(this.catalog)) {
-            if (entry && entry.dynamicNext && entry.opcode)
-                this.dynamicNextOpcodes.add(entry.opcode);
-            if (entry && entry.runOnly && entry.opcode)
-                this.runOnlyOpcodes.add(entry.opcode);
-        }
+        this.opcodeExtensions = metadata.opcodeExtensions;
+        this.dynamicNextOpcodes = metadata.dynamicNextOpcodes;
+        this.runOnlyOpcodes = metadata.runOnlyOpcodes;
         this.assets = new Map(); // md5ext -> Uint8Array
         this.monitors = [];
         this.globals = new Map(); // name -> {kind:'var'|'list', id, name, cloud?, value?}
-        this.broadcasts = new Map(); // name -> id
-        this.varCounter = 0;
-        this.broadcastCounter = 0;
+        this.broadcasts = new Map(seedBroadcasts ? Object.entries(seedBroadcasts) : []); // name -> id
+        this.usedBroadcastNames = new Set();
         this.stableIds = stableIds !== false;
-        this.idCounter = 0;
-        this.sourceMap = _source_map_js__rspack_import_1.createSourceMap();
+        this.targetScope = 'stage';
+        this.targetScopeToken = idHash('stage', 12);
+        this.idCounters = new Map();
+        this.globalDependencies = new Set();
+        this.assetDependencyMap = new Map();
+        this.sourceMap = _source_map_js__rspack_import_2.createSourceMap();
         this.currentLoc = null;
+        this.deferScopes = [];
+        this.tempCounter = 0;
+        this.recordTiming = recordTiming ?? null;
+    }
+    timed(stage, run, target) {
+        if (!this.recordTiming)
+            return run();
+        const start = _timing_js__rspack_import_3.nowMs();
+        try {
+            return run();
+        }
+        finally {
+            this.recordTiming(stage, _timing_js__rspack_import_3.nowMs() - start, target);
+        }
     }
     // ------------------------------------------------------------- utilities
-    /** Per-compile id source. Stable by default; random when asked. */
+    timingTarget(ctx) {
+        return ctx.isStage ? 'stage' : `sprite:${ctx.target.name}`;
+    }
+    /** Set the ID namespace and optionally reset its counter. */
+    setTargetScope(scope, resetCounter = false) {
+        this.targetScope = scope;
+        this.targetScopeToken = idHash(scope, 12);
+        if (resetCounter)
+            this.idCounters.set(scope, 0);
+    }
+    /** Per-target id source. Stable by default; random when asked. */
     uid(prefix = 'b') {
-        this.idCounter += 1;
-        const counter = this.idCounter.toString(16);
+        const scope = this.targetScope || 'stage';
+        const counter = (this.idCounters.get(scope) ?? 0) + 1;
+        this.idCounters.set(scope, counter);
         if (this.stableIds)
-            return `${prefix}_${counter}`;
-        const rand = Math.floor(Math.random() * 0x1000000)
-            .toString(16)
-            .padStart(6, '0');
-        return `${prefix}_${counter}_${rand}`;
+            return `${prefix}_${this.targetScopeToken}_${counter.toString(36)}`;
+        return `${prefix}_${this.targetScopeToken}_${counter.toString(36)}_${randomSuffix()}`;
+    }
+    /** Record one global symbol read by a non-stage target. */
+    recordGlobalDependency(kind, name) {
+        this.globalDependencies.add(`${kind}:${name}`);
     }
     fail(message, loc) {
-        throw new _errors_js__rspack_import_2.CompileError(message, {
+        throw new _errors_js__rspack_import_4.CompileError(message, {
             file: (loc && loc.file) || this.file,
             line: loc && loc.line,
             column: loc && loc.column,
@@ -4581,78 +4980,181 @@ class Compiler {
             return null;
         return loc.line != null ? `${loc.file}:${loc.line}` : loc.file;
     }
-    newVarId() {
-        return `v${(++this.varCounter).toString(36)}`;
+    /** Variable/list IDs depend on scope, kind and name, not declaration order. */
+    newVarId(scope = this.targetScope, kind = 'var', name = '') {
+        const token = idHash(`${scope}\0${kind}\0${name}`, 12);
+        return this.stableIds ? `v_${token}` : `v_${token}_${randomSuffix()}`;
     }
     registerAsset(buffer, format) {
-        const assetId = _sb3_js__rspack_import_3.md5hex(buffer);
+        const assetId = _sb3_js__rspack_import_5.md5hex(buffer);
         const md5ext = `${assetId}.${format}`;
         if (!this.assets.has(md5ext))
             this.assets.set(md5ext, buffer);
         return { assetId, md5ext, dataFormat: format };
     }
     declareGlobal(kind, name, extra = {}) {
-        const id = this.newVarId();
+        const id = this.newVarId('stage', kind, name);
         const info = { kind, id, name, ...extra };
         this.globals.set(name, info);
         return info;
     }
     broadcast(name) {
         const clean = String(name);
+        this.usedBroadcastNames.add(clean);
         if (!this.broadcasts.has(clean)) {
-            this.broadcasts.set(clean, this.uid('bc'));
+            const token = idHash(`broadcast\0${clean}`, 16);
+            this.broadcasts.set(clean, this.stableIds ? `bc_${token}` : `bc_${token}_${randomSuffix()}`);
         }
         return this.broadcasts.get(clean);
     }
     // --------------------------------------------------------------- entry
+    /** Convert the current global table to a deterministic serializable list. */
+    globalInterfaceEntries() {
+        return [...this.globals.values()]
+            .map((info) => ({
+            kind: (info.kind === 'list' ? 'list' : 'var'),
+            id: String(info.id),
+            name: String(info.name),
+            value: info.kind === 'list' ? (Array.isArray(info.value) ? [...info.value] : []) : (info.value ?? 0),
+            cloud: Boolean(info.cloud),
+        }))
+            .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    }
+    /** Extension IDs touched by one target's blocks and required features. */
+    extensionsForTarget(target) {
+        const extensions = new Set();
+        for (const block of Object.values(target.blocks)) {
+            if (this.runOnlyOpcodes.has(block.opcode) || block.opcode === 'fxRun_discard')
+                continue;
+            const ext = this.opcodeExtensions.get(block.opcode) || _catalog_js__rspack_import_1.extensionForOpcode(block.opcode);
+            if (ext)
+                extensions.add(ext);
+        }
+        for (const id of this.requiredExtensions.keys())
+            extensions.add(id);
+        return [...extensions].sort();
+    }
     /**
+     * Emit standalone comments that belong to one target.
+     * Stage receives unmatched comments and explicit stage comments.
+     */
+    emitStandaloneCommentsForTarget(ast, ctx) {
+        const standalone = ast.standaloneComments || [];
+        if (standalone.length === 0)
+            return;
+        const spriteNames = new Set((ast.sprites ?? []).map((sprite) => String(sprite.name)));
+        for (const comment of standalone) {
+            const targetName = comment.target != null ? String(comment.target) : null;
+            if (ctx.isStage) {
+                const belongsToSprite = !comment.stage && targetName != null && spriteNames.has(targetName);
+                if (!belongsToSprite)
+                    this.addWorkspaceComment(ctx, comment.text);
+            }
+            else if (!comment.stage && targetName === ctx.target.name) {
+                this.addWorkspaceComment(ctx, comment.text);
+            }
+        }
+    }
+    /**
+     * Compile one stage or one fully merged sprite using the existing project
+     * extension set. Project-level assembly runs separately.
+     */
+    compileTarget(ast, spec, globalsInput = []) {
+        return this.compileTargetUnit(ast, spec, globalsInput, true);
+    }
+    compileTargetUnit(ast, spec, globalsInput, resetBroadcasts) {
+        const isStage = spec.kind === 'stage';
+        const targetName = isStage ? 'Stage' : String(spec.sprite.name);
+        const timingName = isStage ? 'stage' : `sprite:${targetName}`;
+        const scope = isStage ? 'stage' : `sprite:${targetName}`;
+        this.setTargetScope(scope, true);
+        this.tempCounter = 0;
+        this.deferScopes = [];
+        this.sourceMap = _source_map_js__rspack_import_2.createSourceMap();
+        this.currentLoc = null;
+        this.requiredExtensions = new Map();
+        this.warnings = [];
+        this.assets = new Map();
+        this.monitors = [];
+        this.globals = new Map();
+        this.globalDependencies = new Set();
+        this.assetDependencyMap = new Map();
+        this.usedBroadcastNames = new Set();
+        if (resetBroadcasts)
+            this.broadcasts = new Map();
+        let ctx;
+        if (isStage) {
+            ctx = this.timed('declarations', () => {
+                const stageItems = [...(ast.stage ? ast.stage.body : []), ...ast.topItems];
+                this.stageContext = new Context(this, this.makeTarget(null, true), true);
+                this.stageCtx = this.buildTargetContext(this.stageContext, stageItems, 'Stage');
+                return this.stageCtx;
+            }, timingName);
+        }
+        else {
+            for (const entry of globalsInput) {
+                this.globals.set(entry.name, {
+                    kind: entry.kind,
+                    id: entry.id,
+                    name: entry.name,
+                    value: entry.value,
+                    cloud: Boolean(entry.cloud),
+                });
+            }
+            ctx = this.timed('declarations', () => {
+                const target = this.makeTarget(targetName, false);
+                const built = this.buildTargetContext(new Context(this, target, false), spec.sprite.body, targetName);
+                built.sprite = spec.sprite;
+                return built;
+            }, timingName);
+        }
+        this.ctx = ctx;
+        this.timed('scripts', () => this.emitTargetScripts(ctx), timingName);
+        this.timed('mutations', () => this.applyDynamicNextMutations(ctx), timingName);
+        this.timed('comments', () => {
+            this.emitStandaloneCommentsForTarget(ast, ctx);
+            if (isStage) {
+                const configText = _config_comment_js__rspack_import_6.configComment(this.projectConfig);
+                if (configText)
+                    this.addWorkspaceComment(ctx, configText, { width: 350, height: 170 });
+            }
+        }, timingName);
+        this.timed('layout', () => _layout_js__rspack_import_7.layoutTarget(ctx.target, this.catalog), timingName);
+        this.validateRequiredExtensions();
+        return {
+            kind: isStage ? 'stage' : 'sprite',
+            name: isStage ? 'Stage' : targetName,
+            target: ctx.target,
+            assets: this.assets,
+            sourceMap: this.sourceMap,
+            globals: isStage ? this.globalInterfaceEntries() : [],
+            broadcasts: [...this.usedBroadcastNames].sort().map((name) => ({ name, id: this.broadcast(name) })),
+            monitors: [...this.monitors],
+            warnings: [...this.warnings],
+            requiredExtensions: [...this.requiredExtensions.keys()].sort(),
+            extensionsUsed: this.extensionsForTarget(ctx.target),
+            globalDependencies: [...this.globalDependencies].sort(),
+            assetDependencies: [...this.assetDependencyMap.values()].sort((left, right) => `${left.file ?? ''}\0${left.path}` < `${right.file ?? ''}\0${right.path}` ? -1 : 1),
+        };
+    }
+    /**
+     * Compile a whole merged project through the same target path as the cache.
      * @param ast Program node
      */
     compile(ast) {
-        this.sourceMap = _source_map_js__rspack_import_1.createSourceMap();
-        this.currentLoc = null;
-        const stageDecl = ast.stage;
-        const stageItems = [...(stageDecl ? stageDecl.body : []), ...ast.topItems];
-        this.stageContext = new Context(this, this.makeTarget(null, true), true);
-        const contexts = [];
-        this.stageCtx = this.buildTargetContext(this.stageContext, stageItems, 'Stage');
-        contexts.push(this.stageCtx);
+        this.broadcasts = new Map();
+        const results = [];
+        const stage = this.compileTargetUnit(ast, { kind: 'stage' }, [], false);
+        results.push(stage);
         for (const sprite of ast.sprites) {
-            const target = this.makeTarget(sprite.name, false);
-            const ctx = this.buildTargetContext(new Context(this, target, false), sprite.body, sprite.name);
-            ctx.sprite = sprite;
-            contexts.push(ctx);
+            results.push(this.compileTargetUnit(ast, { kind: 'sprite', sprite }, stage.globals, false));
         }
-        // Pass 2: emit scripts (hats + function bodies).
-        for (const ctx of contexts) {
-            this.ctx = ctx;
-            this.emitTargetScripts(ctx);
-        }
-        // Pass 3: editor-only connection state. "Next" links are wired up as the
-        // stacks are emitted, so blocks whose next-statement connection is dynamic
-        // can only be given their mutation once every stack is complete.
-        for (const ctx of contexts)
-            this.applyDynamicNextMutations(ctx);
-        // Source comments that could not sit on a block become workspace comments.
-        this.emitStandaloneComments(ast, contexts);
-        // The config comment is a workspace comment too. Emit it before layout so
-        // it is positioned with the rest instead of floating at its old spot.
-        const configText = _config_comment_js__rspack_import_4.configComment(this.projectConfig);
-        if (configText)
-            this.addWorkspaceComment(this.stageCtx, configText, {
-                width: 350,
-                height: 170,
-            });
-        // Pass 4: pack the scripts like the editor's clean up tool. Sizes depend on
-        // the complete block tree, so this has to run after every stack exists.
-        for (const ctx of contexts)
-            _layout_js__rspack_import_5.layoutTarget(ctx.target, this.catalog);
-        this.validateRequiredExtensions();
-        return {
-            project: this.assembleProject(contexts),
-            assets: this.assets,
-            sourceMap: this.sourceMap,
-        };
+        const warnings = results.flatMap((result) => result.warnings);
+        const assembled = this.timed('assemble', () => this.assembleCompiledProject(results), undefined);
+        this.warnings = warnings;
+        this.assets = assembled.assets;
+        this.sourceMap = assembled.sourceMap;
+        return assembled;
     }
     /**
      * Give every block with a dynamic next-statement connection the mutation the
@@ -4843,9 +5345,13 @@ class Compiler {
             }
             value = this.constValue(decl.init, ctx);
         }
+        const scope = global ? 'stage' : `sprite:${ctx.targetName}`;
+        const id = this.newVarId(scope, 'var', decl.name);
+        if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+            this.fail(`Generated variable id collision for ${JSON.stringify(decl.name)}`, decl.loc);
         const info = {
             kind: 'var',
-            id: this.newVarId(),
+            id,
             name: decl.name,
             cloud: !!decl.cloud,
             value,
@@ -4876,9 +5382,13 @@ class Compiler {
                 (where ? ` (already declared in ${where})` : ''), decl.loc);
         }
         const items = decl.items.map((expr) => String(this.constValue(expr, ctx)));
+        const scope = ctx.isStage ? 'stage' : `sprite:${ctx.targetName}`;
+        const id = this.newVarId(scope, 'list', decl.name);
+        if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+            this.fail(`Generated list id collision for ${JSON.stringify(decl.name)}`, decl.loc);
         const info = {
             kind: 'list',
-            id: this.newVarId(),
+            id,
             name: decl.name,
             value: items,
             loc: decl.loc,
@@ -4951,12 +5461,12 @@ class Compiler {
     // ----------------------------------------------------------- assets
     applyCostumes(ctx, property) {
         for (const entry of property.value) {
-            const format = _sb3_js__rspack_import_3.detectFormat(entry.value);
+            const format = _sb3_js__rspack_import_5.detectFormat(entry.value);
             if (!COSTUME_FORMATS.has(format))
                 this.warnings.push(`costume ${JSON.stringify(entry.key)} uses dataFormat ` +
                     `"${format}"; Scratch 3 costumes are svg, png or jpg`);
             const buffer = this.readAsset(entry.value, entry.loc);
-            const { width, height } = _sb3_js__rspack_import_3.imageSize(buffer, format);
+            const { width, height } = _sb3_js__rspack_import_5.imageSize(buffer, format);
             const asset = this.registerAsset(buffer, format);
             ctx.target.costumes.push({
                 name: entry.key,
@@ -4974,11 +5484,11 @@ class Compiler {
     }
     applySounds(ctx, property) {
         for (const entry of property.value) {
-            const format = _sb3_js__rspack_import_3.detectFormat(entry.value);
+            const format = _sb3_js__rspack_import_5.detectFormat(entry.value);
             if (!SOUND_FORMATS.has(format))
                 this.warnings.push(`sound ${JSON.stringify(entry.key)} uses dataFormat ` + `"${format}"; Scratch 3 sounds are wav or mp3`);
             const buffer = this.readAsset(entry.value, entry.loc);
-            const info = format === 'wav' ? _sb3_js__rspack_import_3.wavInfo(buffer) : { rate: 48000, sampleCount: 0 };
+            const info = format === 'wav' ? _sb3_js__rspack_import_5.wavInfo(buffer) : { rate: 48000, sampleCount: 0 };
             const asset = this.registerAsset(buffer, format);
             ctx.target.sounds.push({
                 name: entry.key,
@@ -4995,7 +5505,13 @@ class Compiler {
         if (!this.loadAsset)
             this.fail(`Cannot load asset ${JSON.stringify(filePath)}: no asset loader configured`, loc);
         try {
-            return this.loadAsset(filePath, loc);
+            const buffer = this.loadAsset(filePath, loc);
+            const file = loc && loc.file ? _project_files_js__rspack_import_8.projectRelativePath(String(loc.file)) : null;
+            const key = `${file ?? ''}\0${filePath}`;
+            if (!this.assetDependencyMap.has(key)) {
+                this.assetDependencyMap.set(key, { file, path: String(filePath), hash: _sha256_js__rspack_import_0.sha256(buffer) });
+            }
+            return buffer;
         }
         catch (err) {
             this.fail(`Unable to read asset ${JSON.stringify(filePath)}: ${err.message}`, loc);
@@ -5063,7 +5579,7 @@ class Compiler {
         this.attachNodeComments(ctx, decl, id);
         // re-parent any inputs that referenced this hat
         this.reparentInputs(ctx, id, inputs);
-        const first = this.newStack(ctx, decl.body, id);
+        const first = this.emitBodyWithDefers(ctx, decl.body, id);
         if (first)
             ctx.target.blocks[id].next = first;
         return id;
@@ -5077,6 +5593,8 @@ class Compiler {
         });
         this.attachNodeComments(ctx, decl, defId);
         const protoId = this.uid('proto');
+        if (Object.hasOwn(ctx.target.blocks, protoId))
+            this.fail(`Generated prototype id collision: ${protoId}`, decl.loc);
         const protoInputs = {};
         for (let i = 0; i < fn.params.length; i++) {
             const param = fn.params[i];
@@ -5115,10 +5633,14 @@ class Compiler {
         for (const param of fn.params)
             scope.set(param.name, param);
         ctx.paramScopes.push(scope);
-        const first = this.newStack(ctx, decl.body, defId);
-        ctx.paramScopes.pop();
-        if (first)
-            ctx.target.blocks[defId].next = first;
+        try {
+            const first = this.emitBodyWithDefers(ctx, decl.body, defId);
+            if (first)
+                ctx.target.blocks[defId].next = first;
+        }
+        finally {
+            ctx.paramScopes.pop();
+        }
     }
     // ------------------------------------------------------------- comments
     /**
@@ -5136,6 +5658,8 @@ class Compiler {
         if (!block)
             return;
         const id = this.uid('c');
+        if (Object.hasOwn(ctx.target.comments, id))
+            this.fail(`Generated comment id collision: ${id}`, node.loc);
         block.comment = id;
         ctx.target.comments[id] = {
             blockId,
@@ -5143,8 +5667,8 @@ class Compiler {
             // coordinates are missing (`ScratchBlockComment.autoPosition_`).
             x: null,
             y: null,
-            width: _layout_js__rspack_import_5.COMMENT_WIDTH,
-            height: _layout_js__rspack_import_5.COMMENT_HEIGHT,
+            width: _layout_js__rspack_import_7.COMMENT_WIDTH,
+            height: _layout_js__rspack_import_7.COMMENT_HEIGHT,
             minimized: false,
             text: node.comments.join('\n'),
         };
@@ -5155,8 +5679,10 @@ class Compiler {
      * @param {string} text
      * @param {{width?: number, height?: number}} [size]
      */
-    addWorkspaceComment(ctx, text, { width = _layout_js__rspack_import_5.COMMENT_WIDTH, height = _layout_js__rspack_import_5.COMMENT_HEIGHT } = {}) {
+    addWorkspaceComment(ctx, text, { width = _layout_js__rspack_import_7.COMMENT_WIDTH, height = _layout_js__rspack_import_7.COMMENT_HEIGHT } = {}) {
         const id = this.uid('c');
+        if (Object.hasOwn(ctx.target.comments, id))
+            this.fail(`Generated comment id collision: ${id}`);
         ctx.target.comments[id] = {
             blockId: null,
             x: null,
@@ -5199,6 +5725,8 @@ class Compiler {
     }
     addBlock(ctx, opts) {
         const id = this.uid();
+        if (Object.hasOwn(ctx.target.blocks, id))
+            this.fail(`Generated block id collision: ${id}`, opts.loc ?? this.currentLoc);
         const block = {
             opcode: opts.opcode,
             next: opts.next || null,
@@ -5215,15 +5743,16 @@ class Compiler {
         if (opts.mutation)
             block.mutation = opts.mutation;
         ctx.target.blocks[id] = block;
-        _source_map_js__rspack_import_1.recordBlockLocation(this.sourceMap, id, ctx.target.name, opts.loc ?? this.currentLoc);
+        _source_map_js__rspack_import_2.recordBlockLocation(this.sourceMap, id, ctx.target.name, opts.loc ?? this.currentLoc);
         return id;
     }
     newStack(ctx, statements, parentId) {
         let first = null;
         let prev = null;
         for (const statement of statements) {
-            if (prev != null && this.blockEndsScript(ctx, prev)) {
-                this.fail(`No statements can follow ${this.terminalDescription(ctx, prev)}; ` +
+            const prevTail = prev != null ? this.lastStackBlock(ctx, prev) : null;
+            if (prevTail != null && this.blockEndsScript(ctx, prevTail)) {
+                this.fail(`No statements can follow ${this.terminalDescription(ctx, prevTail)}; ` +
                     'nothing can connect below a block that ends the script', statement.loc);
             }
             const id = this.compileStatement(ctx, statement);
@@ -5240,12 +5769,261 @@ class Compiler {
                 ctx.target.blocks[id].parent = parentId;
             }
             else {
-                ctx.target.blocks[prev].next = id;
-                ctx.target.blocks[id].parent = prev;
+                const tail = this.lastStackBlock(ctx, prev);
+                ctx.target.blocks[tail].next = id;
+                ctx.target.blocks[id].parent = tail;
             }
             prev = id;
         }
         return first;
+    }
+    /** Last block in a top-level next chain. */
+    lastStackBlock(ctx, first) {
+        let last = first;
+        const seen = new Set();
+        while (ctx.target.blocks[last]?.next && !seen.has(last)) {
+            seen.add(last);
+            last = ctx.target.blocks[last].next;
+        }
+        return last;
+    }
+    /** Private target variable used for lowering control-flow values. */
+    createTempVar(ctx, label) {
+        let name;
+        const taken = (candidate) => ctx.vars.has(candidate) ||
+            ctx.lists.has(candidate) ||
+            this.globals.has(candidate) ||
+            Object.values(ctx.target.variables).some((entry) => Array.isArray(entry) && entry[0] === candidate);
+        do {
+            this.tempCounter += 1;
+            name = `__fx_${label}_${this.tempCounter}`;
+        } while (taken(name));
+        const id = this.newVarId(this.targetScope || 'stage', 'var', name);
+        if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+            this.fail(`Generated temporary variable id collision for ${name}`);
+        ctx.target.variables[id] = [name, 0];
+        return { name, id };
+    }
+    /** Statements for a set of defers, newest first. */
+    cleanupStatements(cleanups) {
+        const out = [];
+        for (let index = cleanups.length - 1; index >= 0; index -= 1)
+            out.push(...(cleanups[index] ?? []));
+        return out;
+    }
+    /** Reject cleanup constructs that would stop or redirect the script. */
+    validateDeferCleanup(ctx, statements, rootLoc) {
+        const visit = (statement) => {
+            if (!statement)
+                return;
+            if (statement.type === 'Return')
+                this.fail('defer cleanup cannot contain `return`', statement.loc ?? rootLoc);
+            if (statement.type === 'Defer')
+                this.fail('defer cleanup cannot contain another `defer`', statement.loc ?? rootLoc);
+            if (statement.type === 'BlockCall' && ['control.stop', 'control.deleteThisClone'].includes(statement.name))
+                this.fail(`defer cleanup cannot call ${statement.name}()`, statement.loc ?? rootLoc);
+            if (statement.type === 'If') {
+                for (const item of statement.then ?? [])
+                    visit(item);
+                for (const item of statement.else ?? [])
+                    visit(item);
+            }
+            else if (['Repeat', 'While', 'Forever', 'BlockCall', 'Match'].includes(statement.type)) {
+                if (statement.type === 'BlockCall') {
+                    for (const item of statement.body ?? [])
+                        visit(item);
+                    for (const item of statement.else ?? [])
+                        visit(item);
+                }
+                else if (statement.type === 'Match') {
+                    for (const kase of statement.cases ?? [])
+                        for (const item of kase.body ?? [])
+                            visit(item);
+                    for (const item of statement.else ?? [])
+                        visit(item);
+                }
+                else {
+                    for (const item of statement.body ?? [])
+                        visit(item);
+                }
+            }
+        };
+        for (const statement of statements ?? [])
+            visit(statement);
+        void ctx;
+    }
+    /** Separate direct defers from normal statements in a script or function. */
+    extractDefers(ctx, statements) {
+        const normal = [];
+        const cleanups = [];
+        for (const statement of statements ?? []) {
+            if (statement.type === 'Defer') {
+                this.validateDeferCleanup(ctx, statement.body ?? [], statement.loc);
+                cleanups.push(statement.body ?? []);
+            }
+            else {
+                normal.push(statement);
+            }
+        }
+        return { statements: normal, cleanups };
+    }
+    appendCleanups(ctx, first, parentId, cleanups) {
+        const cleanup = this.cleanupStatements(cleanups);
+        if (cleanup.length === 0)
+            return first;
+        const last = first ? this.lastStackBlock(ctx, first) : null;
+        if (last && this.blockEndsScript(ctx, last))
+            return first;
+        this.deferScopes.push([]);
+        try {
+            const tailFirst = this.newStack(ctx, cleanup, last ?? parentId);
+            if (!tailFirst)
+                return first;
+            if (last) {
+                ctx.target.blocks[last].next = tailFirst;
+                ctx.target.blocks[tailFirst].parent = last;
+                return first;
+            }
+            return tailFirst;
+        }
+        finally {
+            this.deferScopes.pop();
+        }
+    }
+    /** Compile a script/function body with its direct defer cleanup. */
+    emitBodyWithDefers(ctx, body, parentId) {
+        const { statements, cleanups } = this.extractDefers(ctx, body);
+        this.deferScopes.push(cleanups);
+        try {
+            const first = this.newStack(ctx, statements, parentId);
+            return this.appendCleanups(ctx, first, parentId, cleanups);
+        }
+        finally {
+            this.deferScopes.pop();
+        }
+    }
+    matchLabelNode(node, loc) {
+        if (node.type === 'Number' || node.type === 'String' || node.type === 'Boolean')
+            return node;
+        if (node.type === 'Unary' && node.op === '-' && node.operand?.type === 'Number')
+            return { type: 'Number', value: -Number(node.operand.value), loc: node.loc ?? loc };
+        this.fail('match case labels must be constant numbers, strings, or booleans', node.loc ?? loc);
+    }
+    buildMatchCases(ctx, node, temp, index) {
+        const kase = node.cases[index];
+        const last = index === node.cases.length - 1;
+        const hasElse = node.else != null;
+        const alternate = !last || hasElse;
+        const id = this.addBlock(ctx, {
+            opcode: alternate ? 'control_if_else' : 'control_if',
+            loc: kase.loc,
+        });
+        const tempExpr = {
+            type: 'Identifier',
+            name: temp.name,
+            segments: [temp.name],
+            loc: kase.loc,
+        };
+        let cond = null;
+        for (const label of kase.labels ?? []) {
+            const literal = this.matchLabelNode(label, kase.loc);
+            const eq = { type: 'Binary', op: '==', left: tempExpr, right: literal, loc: label.loc ?? kase.loc };
+            cond = cond ? { type: 'Binary', op: 'or', left: cond, right: eq, loc: label.loc ?? kase.loc } : eq;
+        }
+        ctx.target.blocks[id].inputs.CONDITION = this.booleanInput(ctx, cond, id);
+        const thenFirst = this.newStack(ctx, kase.body ?? [], id);
+        if (thenFirst)
+            ctx.target.blocks[id].inputs.SUBSTACK = [2, thenFirst];
+        if (!last) {
+            const next = this.buildMatchCases(ctx, node, temp, index + 1);
+            ctx.target.blocks[id].inputs.SUBSTACK2 = [2, next];
+            ctx.target.blocks[next].parent = id;
+        }
+        else if (hasElse) {
+            const elseFirst = this.newStack(ctx, node.else ?? [], id);
+            if (elseFirst)
+                ctx.target.blocks[id].inputs.SUBSTACK2 = [2, elseFirst];
+        }
+        return id;
+    }
+    compileMatch(ctx, node) {
+        const temp = this.createTempVar(ctx, 'match');
+        const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+        ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+        ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+        this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+        ctx.vars.set(temp.name, { kind: 'var', id: temp.id, name: temp.name, value: 0 });
+        let chain;
+        try {
+            chain = this.buildMatchCases(ctx, node, temp, 0);
+        }
+        finally {
+            ctx.vars.delete(temp.name);
+        }
+        ctx.target.blocks[setBlock].next = chain;
+        ctx.target.blocks[chain].parent = setBlock;
+        return setBlock;
+    }
+    /** Lazily add the private helper used by `??`. */
+    defaultHelperName(ctx, loc) {
+        if (ctx.defaultHelper)
+            return ctx.defaultHelper;
+        let name = '__fx_default';
+        let suffix = 1;
+        while (ctx.funcs.has(name)) {
+            suffix += 1;
+            name = `__fx_default_${suffix}`;
+        }
+        const idNode = (value) => ({
+            type: 'Identifier',
+            name: value,
+            segments: [value],
+            loc,
+        });
+        const decl = {
+            type: 'FunctionDecl',
+            name,
+            params: [
+                { name: 'value', boolean: false, type: null, loc },
+                { name: 'fallback', boolean: false, type: null, loc },
+            ],
+            returns: true,
+            warp: true,
+            body: [
+                {
+                    type: 'If',
+                    cond: {
+                        type: 'Binary',
+                        op: '>',
+                        left: {
+                            type: 'Call',
+                            name: 'operators.length',
+                            segments: ['operators', 'length'],
+                            args: [idNode('value')],
+                            loc,
+                        },
+                        right: { type: 'Number', value: 0, loc },
+                        loc,
+                    },
+                    then: [{ type: 'Return', value: idNode('value'), loc }],
+                    else: null,
+                    loc,
+                },
+                { type: 'Return', value: idNode('fallback'), loc },
+            ],
+            loc,
+        };
+        const savedDefers = this.deferScopes;
+        this.deferScopes = [];
+        try {
+            this.declareFunction(ctx, decl);
+            this.emitFunction(ctx, decl);
+        }
+        finally {
+            this.deferScopes = savedDefers;
+        }
+        ctx.defaultHelper = name;
+        return name;
     }
     /**
      * Whether a compiled block has no next-statement connection in the editor.
@@ -5294,6 +6072,14 @@ class Compiler {
                     return this.compileAssign(ctx, node);
                 case 'If':
                     return this.compileIf(ctx, node);
+                case 'Match':
+                    return this.compileMatch(ctx, node);
+                case 'Defer':
+                    this.fail('defer must be directly inside a script or function body', node.loc);
+                    break;
+                case 'FakeDecl':
+                    this.fail('fake is only valid in test files', node.loc);
+                    break;
                 case 'Repeat':
                     return this.compileRepeat(ctx, node);
                 case 'While':
@@ -5484,11 +6270,58 @@ class Compiler {
         return id;
     }
     compileReturn(ctx, node) {
-        const id = this.addBlock(ctx, { opcode: 'procedures_return' });
-        ctx.target.blocks[id].inputs.return = node.value
-            ? this.buildInputForSpec({ type: 'any' }, node.value, id)
-            : [1, [10, '']];
-        return id;
+        const scope = this.deferScopes[this.deferScopes.length - 1];
+        const cleanups = scope && scope.length ? scope : [];
+        if (cleanups.length === 0) {
+            const id = this.addBlock(ctx, { opcode: 'procedures_return' });
+            ctx.target.blocks[id].inputs.return = node.value
+                ? this.buildInputForSpec({ type: 'any' }, node.value, id)
+                : [1, [10, '']];
+            return id;
+        }
+        let first = null;
+        let last = null;
+        let returnInput = [1, [10, '']];
+        if (node.value) {
+            const temp = this.createTempVar(ctx, 'return');
+            const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+            ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+            ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+            this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+            first = setBlock;
+            last = setBlock;
+            returnInput = [3, [12, temp.name, temp.id], [10, '']];
+        }
+        const cleanup = this.cleanupStatements(cleanups);
+        if (cleanup.length) {
+            this.deferScopes.push([]);
+            try {
+                const cleanupFirst = this.newStack(ctx, cleanup, last);
+                if (cleanupFirst) {
+                    if (last) {
+                        ctx.target.blocks[last].next = cleanupFirst;
+                        ctx.target.blocks[cleanupFirst].parent = last;
+                    }
+                    else {
+                        first = cleanupFirst;
+                    }
+                    last = this.lastStackBlock(ctx, cleanupFirst);
+                }
+            }
+            finally {
+                this.deferScopes.pop();
+            }
+        }
+        const retId = this.addBlock(ctx, { opcode: 'procedures_return', loc: node.loc });
+        ctx.target.blocks[retId].inputs.return = returnInput;
+        if (last) {
+            ctx.target.blocks[last].next = retId;
+            ctx.target.blocks[retId].parent = last;
+        }
+        else {
+            first = retId;
+        }
+        return first;
     }
     // -------------------------------------------------------- call dispatch
     /**
@@ -5505,7 +6338,7 @@ class Compiler {
                 const listInfo = ctx.resolveList(segments[0]);
                 // Canonical list methods take precedence; aliases resolve in emitListCall
                 // only when the name does not identify a catalog block.
-                if (listInfo && (Object.hasOwn(_catalog_js__rspack_import_0.LIST_OPS, segments[1]) || !entry))
+                if (listInfo && (Object.hasOwn(_catalog_js__rspack_import_1.LIST_OPS, segments[1]) || !entry))
                     return this.emitListCall(ctx, node, listInfo, parentId);
             }
             if (entry)
@@ -5543,7 +6376,7 @@ class Compiler {
             };
         }
         if (entry.requiresExtension) {
-            const id = entry.extension || _catalog_js__rspack_import_0.extensionForOpcode(entry.opcode ?? '');
+            const id = entry.extension || _catalog_js__rspack_import_1.extensionForOpcode(entry.opcode ?? '');
             if (id && !this.requiredExtensions.has(id))
                 this.requiredExtensions.set(id, node.loc);
         }
@@ -5677,7 +6510,7 @@ class Compiler {
         const method = node.segments[1];
         let spec = null;
         let canonical = method;
-        for (const [name, entry] of Object.entries(_catalog_js__rspack_import_0.LIST_OPS)) {
+        for (const [name, entry] of Object.entries(_catalog_js__rspack_import_1.LIST_OPS)) {
             if (name === method || (entry.aliases || []).includes(method)) {
                 spec = entry;
                 canonical = name;
@@ -6234,6 +7067,17 @@ class Compiler {
     }
     emitBinary(ctx, node) {
         switch (node.op) {
+            case '??': {
+                const helper = this.defaultHelperName(ctx, node.loc);
+                const result = this.emitCall(ctx, {
+                    type: 'Call',
+                    name: helper,
+                    segments: [helper],
+                    args: [node.left, node.right],
+                    loc: node.loc,
+                }, null);
+                return { k: 'block', id: result.id, kind: 'reporter' };
+            }
             case 'and':
                 return {
                     k: 'block',
@@ -6367,37 +7211,72 @@ class Compiler {
         for (const [id, loc] of this.requiredExtensions) {
             if (this.extensionUrls[id] || this.configuredExtensions.has(id))
                 continue;
-            const feature = _feature_registry_js__rspack_import_6.optionalFeatureForExtension(id);
+            const feature = _feature_registry_js__rspack_import_9.optionalFeatureForExtension(id);
             const hint = feature
                 ? ` Enable the ${feature.name} feature in the project config.`
                 : ' Add it to project.extensions in the project config.';
             this.fail(`This project uses blocks from extension ${JSON.stringify(id)}, which is not loaded.${hint}`, loc);
         }
     }
-    assembleProject(contexts) {
+    /**
+     * Assemble project JSON from independently compiled target results.
+     * This always runs fresh, including for fully cached builds.
+     */
+    assembleCompiledProject(results) {
         const targets = [];
         const extensions = new Set();
-        for (const ctx of contexts) {
-            const target = ctx.target;
-            if (target.isStage) {
-                // broadcasts live on the stage
-                for (const [name, id] of this.broadcasts)
-                    target.broadcasts[id] = name;
+        const assets = new Map();
+        const broadcasts = new Map();
+        const monitors = [];
+        const sourceMap = _source_map_js__rspack_import_2.createSourceMap();
+        const seenBlockIds = new Set();
+        let stageTarget = null;
+        // Default costumes register into this.assets.
+        this.assets = assets;
+        for (const result of results) {
+            for (const [name, bytes] of result.assets)
+                assets.set(name, bytes);
+            for (const blockId of Object.keys(result.target.blocks)) {
+                if (seenBlockIds.has(blockId))
+                    this.fail(`Generated block id collision across targets: ${blockId}`);
+                seenBlockIds.add(blockId);
+            }
+            for (const [blockId, location] of Object.entries(result.sourceMap.blocks)) {
+                sourceMap.blocks[blockId] = location;
+            }
+            if (result.kind === 'stage')
+                monitors.push(...result.monitors);
+            for (const entry of result.broadcasts)
+                broadcasts.set(entry.name, entry.id);
+            // Copy only the fields assembly changes so cached targets stay intact.
+            const target = {
+                ...result.target,
+                costumes: [...result.target.costumes],
+                sounds: [...result.target.sounds],
+                broadcasts: {},
+            };
+            if (target.isStage)
                 this.ensureStageAssets(target);
-            }
-            else {
+            else
                 this.ensureSpriteAssets(target);
-            }
             for (const block of Object.values(target.blocks)) {
                 // Run-only blocks execute in the headless runner, not through an
                 // extension, so they must not add an extension id to the project.
                 if (this.runOnlyOpcodes.has(block.opcode) || block.opcode === 'fxRun_discard')
                     continue;
-                const ext = this.opcodeExtensions.get(block.opcode) || _catalog_js__rspack_import_0.extensionForOpcode(block.opcode);
+                const ext = this.opcodeExtensions.get(block.opcode) || _catalog_js__rspack_import_1.extensionForOpcode(block.opcode);
                 if (ext)
                     extensions.add(ext);
             }
-            targets.push(this.serializeTarget(target));
+            const serialized = this.serializeTarget(target);
+            if (serialized.isStage)
+                stageTarget = serialized;
+            targets.push(serialized);
+        }
+        if (stageTarget) {
+            for (const [name, id] of [...broadcasts.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
+                stageTarget.broadcasts[id] = name;
+            }
         }
         // Sprites with an explicit layer keep it; others are ordered by declaration.
         targets.forEach((target, index) => {
@@ -6409,7 +7288,7 @@ class Compiler {
             extensions.add(id);
         const project = {
             targets,
-            monitors: this.monitors,
+            monitors,
             extensions: Array.from(extensions).sort(),
             meta: { semver: '3.0.0', vm: '0.2.0', agent: '' },
         };
@@ -6427,7 +7306,7 @@ class Compiler {
         project.extensions.sort();
         if (Object.keys(urls).length)
             project.extensionURLs = urls;
-        return project;
+        return { project, assets, sourceMap };
     }
     ensureStageAssets(target) {
         if (target.costumes.length === 0) {
@@ -6531,7 +7410,9 @@ __webpack_require__.d(__webpack_exports__, {
 
 /** Defaults for project settings that reach PenguinMod's runtime config. */
 const DEFAULT_PROJECT = {
-    name: `${_brand_js__rspack_import_0.productName()} Project`,
+    get name() {
+        return `${_brand_js__rspack_import_0.productName()} Project`;
+    },
     framerate: 30,
     width: 480,
     height: 360,
@@ -6595,11 +7476,14 @@ __webpack_require__.d(__webpack_exports__, {
   closestKey: () => (closestKey),
   formatConfigDiagnostic: () => (formatConfigDiagnostic),
   validateConfigObject: () => (validateConfigObject),
-  validateConfigText: () => (validateConfigText)
+  validateConfigText: () => (validateConfigText),
+  yamlConfigError: () => (yamlConfigError),
+  yamlErrorDiagnostic: () => (yamlErrorDiagnostic)
 });
 /* import */ var js_yaml__rspack_import_0 = __webpack_require__("./node_modules/js-yaml/dist/js-yaml.mjs");
-/* import */ var _brand_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/brand.js");
-/* import */ var _feature_registry_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/feature-registry.js");
+/* import */ var _brand_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/brand.js");
+/* import */ var _config_schema_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/config-schema.js");
+/* import */ var _feature_registry_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/feature-registry.js");
 /**
  * Configuration validation and migration diagnostics.
  *
@@ -6612,45 +7496,36 @@ __webpack_require__.d(__webpack_exports__, {
 
 
 
-/** Top-level keys `parseConfig` reads (plus legacy aliases below). */
-const TOP_LEVEL_KEYS = ['project', 'fx', 'package', 'vendor', 'features', 'vendorDir'];
-/** Legacy top-level settings that belong under `project:`. */
-const TOP_LEVEL_ALIASES = {
-    name: 'project.name',
-    fps: 'project.fps',
-    framerate: 'project.framerate',
-    width: 'project.width',
-    height: 'project.height',
-    turbo: 'project.turbo',
-    interpolation: 'project.interpolation',
-    interpolate: 'project.interpolation',
-    hq: 'project.hq',
-    hqPen: 'project.hq',
-    runtime: 'project.runtime',
-    extensions: 'project.extensions',
-    unsandboxed: 'project.unsandboxed',
-};
-const PROJECT_KEYS = [
-    'name',
-    'fps',
-    'framerate',
-    'width',
-    'height',
-    'turbo',
-    'interpolation',
-    'interpolate',
-    'hq',
-    'hqPen',
-    'runtime',
-    'extensions',
-    'unsandboxed',
-];
-const PROJECT_ALIASES = {
-    interpolate: 'interpolation',
-    hqPen: 'hq',
-};
-const FX_KEYS = ['features', 'tests', 'run', 'partialSprites', 'security', 'lint', 'vendorDir', 'libraries'];
-const VENDOR_ESSENTIAL_KEYS = ['url', 'source', 'path', 'file', 'unsandboxed', 'volatile', 'sandbox', 'name'];
+
+/** Convert a js-yaml exception into a located diagnostic. */
+function yamlErrorDiagnostic(error, file = _brand_js__rspack_import_1.configFilename()) {
+    const mark = error?.mark;
+    const line = Number.isInteger(mark?.line) && mark?.line >= 0 ? mark?.line + 1 : 1;
+    const column = Number.isInteger(mark?.column) && mark?.column >= 0 ? mark?.column + 1 : 1;
+    const reason = error?.reason;
+    const fallback = error?.message ?? error ?? 'Invalid YAML';
+    const message = String(reason || fallback);
+    return {
+        severity: 'error',
+        code: 'FX000',
+        ruleId: 'FX000',
+        message: `Invalid YAML: ${message}`,
+        file,
+        line,
+        column,
+    };
+}
+/** Wrap a js-yaml exception as an Error with code, file, line and column. */
+function yamlConfigError(error, file = _brand_js__rspack_import_1.configFilename()) {
+    const diagnostic = yamlErrorDiagnostic(error, file);
+    const wrapped = new Error(diagnostic.message);
+    wrapped.name = 'ConfigError';
+    wrapped.code = diagnostic.code;
+    wrapped.file = diagnostic.file;
+    wrapped.line = diagnostic.line;
+    wrapped.column = diagnostic.column;
+    return wrapped;
+}
 /** Longest common edit distance we accept as a typo suggestion. */
 function suggestionLimit(maxLength) {
     return Math.max(2, Math.min(3, Math.floor(maxLength / 3)));
@@ -6746,25 +7621,25 @@ function reportUnknown(state, path, key, allowed, sectionLabel, aliases = {}) {
 }
 function validateProject(state, raw) {
     for (const key of Object.keys(raw)) {
-        if (PROJECT_KEYS.includes(key)) {
-            const alias = PROJECT_ALIASES[key];
+        if (_config_schema_js__rspack_import_2.CONFIG_PROJECT_KEYS.includes(key)) {
+            const alias = _config_schema_js__rspack_import_2.CONFIG_PROJECT_ALIASES[key];
             if (alias) {
                 state.diagnostics.push(makeDiagnostic(state.text, state.file, ['project', key], 'FX711', `"project.${key}" is an old spelling. Use "project.${alias}" instead.`, alias));
             }
             continue;
         }
-        reportUnknown(state, ['project'], key, PROJECT_KEYS, 'project', PROJECT_ALIASES);
+        reportUnknown(state, ['project'], key, _config_schema_js__rspack_import_2.CONFIG_PROJECT_KEYS, 'project', _config_schema_js__rspack_import_2.CONFIG_PROJECT_ALIASES);
     }
 }
 function validateFeatures(state, raw) {
     for (const [name, value] of Object.entries(raw)) {
-        if (Object.hasOwn(_feature_registry_js__rspack_import_1.OPTIONAL_FEATURES, name))
+        if (Object.hasOwn(_feature_registry_js__rspack_import_3.OPTIONAL_FEATURES, name))
             continue;
         // Unknown feature names are valid only when they name a file to load.
         const file = typeof value === 'string' ? value : isPlainObject(value) && typeof value.file === 'string' ? value.file : null;
         if (file && file.trim() !== '')
             continue;
-        const suggestion = closestKey(name, Object.keys(_feature_registry_js__rspack_import_1.OPTIONAL_FEATURES));
+        const suggestion = closestKey(name, Object.keys(_feature_registry_js__rspack_import_3.OPTIONAL_FEATURES));
         const hint = suggestion
             ? ` Did you mean "${suggestion}"?`
             : ' Give a file path to load a project-local extension, for example `myFeature: "extensions/my-feature.js"`.';
@@ -6776,9 +7651,9 @@ function validateVendor(state, raw) {
         if (!isPlainObject(entry))
             continue;
         for (const key of Object.keys(entry)) {
-            if (VENDOR_ESSENTIAL_KEYS.includes(key))
+            if (_config_schema_js__rspack_import_2.CONFIG_VENDOR_KEYS.includes(key))
                 continue;
-            reportUnknown(state, ['vendor', name], key, VENDOR_ESSENTIAL_KEYS, `vendor.${name}`);
+            reportUnknown(state, ['vendor', name], key, _config_schema_js__rspack_import_2.CONFIG_VENDOR_KEYS, `vendor.${name}`);
         }
     }
 }
@@ -6803,14 +7678,14 @@ function validateLibraries(state, raw) {
 }
 function validateRaw(state, root) {
     for (const key of Object.keys(root)) {
-        if (TOP_LEVEL_KEYS.includes(key))
+        if (_config_schema_js__rspack_import_2.CONFIG_TOP_LEVEL_KEYS.includes(key))
             continue;
-        if (Object.hasOwn(TOP_LEVEL_ALIASES, key)) {
-            const target = TOP_LEVEL_ALIASES[key];
+        if (Object.hasOwn(_config_schema_js__rspack_import_2.CONFIG_TOP_LEVEL_ALIASES, key)) {
+            const target = _config_schema_js__rspack_import_2.CONFIG_TOP_LEVEL_ALIASES[key];
             state.diagnostics.push(makeDiagnostic(state.text, state.file, [key], 'FX711', `Top-level "${key}" is ignored. Move it to "${target}".`, target));
             continue;
         }
-        reportUnknown(state, [], key, TOP_LEVEL_KEYS, 'config', TOP_LEVEL_ALIASES);
+        reportUnknown(state, [], key, _config_schema_js__rspack_import_2.CONFIG_TOP_LEVEL_KEYS, 'config', _config_schema_js__rspack_import_2.CONFIG_TOP_LEVEL_ALIASES);
     }
     if (isPlainObject(root.project))
         validateProject(state, root.project);
@@ -6821,9 +7696,9 @@ function validateRaw(state, root) {
             return;
         const fx = root.fx;
         for (const key of Object.keys(fx)) {
-            if (FX_KEYS.includes(key))
+            if (_config_schema_js__rspack_import_2.CONFIG_FX_KEYS.includes(key))
                 continue;
-            reportUnknown(state, ['fx'], key, FX_KEYS, 'fx');
+            reportUnknown(state, ['fx'], key, _config_schema_js__rspack_import_2.CONFIG_FX_KEYS, 'fx');
         }
         if (isPlainObject(fx.features))
             validateFeatures(state, fx.features);
@@ -6831,17 +7706,17 @@ function validateRaw(state, root) {
     }
 }
 /**
- * Validate raw YAML config text and return diagnostics. Throws only on invalid
- * YAML; callers that already report parse errors can catch and ignore.
+ * Validate raw YAML config text and return diagnostics. Invalid YAML yields
+ * one FX000 error diagnostic with its 1-based line and column.
  */
 function validateConfigText(text, options = {}) {
-    const file = options.file ?? _brand_js__rspack_import_2.configFilename();
+    const file = options.file ?? _brand_js__rspack_import_1.configFilename();
     let parsed;
     try {
         parsed = js_yaml__rspack_import_0.load(text);
     }
-    catch {
-        return [];
+    catch (error) {
+        return [yamlErrorDiagnostic(error, file)];
     }
     if (!isPlainObject(parsed))
         return [];
@@ -6855,7 +7730,7 @@ function validateConfigObject(raw, options = {}) {
         return [];
     const state = {
         text: options.text ?? '',
-        file: options.file ?? _brand_js__rspack_import_2.configFilename(),
+        file: options.file ?? _brand_js__rspack_import_1.configFilename(),
         diagnostics: [],
     };
     validateRaw(state, raw);
@@ -6867,6 +7742,142 @@ function formatConfigDiagnostic(diagnostic) {
     return `${where ? `${where}: ` : ''}${diagnostic.message}`;
 }
 //# sourceMappingURL=config-diagnostics.js.map
+
+},
+"./dist/config-schema.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
+__webpack_require__.r(__webpack_exports__);
+__webpack_require__.d(__webpack_exports__, {
+  CONFIG_FX_KEYS: () => (CONFIG_FX_KEYS),
+  CONFIG_KEYS: () => (CONFIG_KEYS),
+  CONFIG_LINT_KEYS: () => (CONFIG_LINT_KEYS),
+  CONFIG_LINT_LEVELS: () => (CONFIG_LINT_LEVELS),
+  CONFIG_LINT_LEVEL_ALIASES: () => (CONFIG_LINT_LEVEL_ALIASES),
+  CONFIG_PROJECT_ALIASES: () => (CONFIG_PROJECT_ALIASES),
+  CONFIG_PROJECT_KEYS: () => (CONFIG_PROJECT_KEYS),
+  CONFIG_RUN_KEYS: () => (CONFIG_RUN_KEYS),
+  CONFIG_SECURITY_KEYS: () => (CONFIG_SECURITY_KEYS),
+  CONFIG_SECURITY_MODES: () => (CONFIG_SECURITY_MODES),
+  CONFIG_TEST_KEYS: () => (CONFIG_TEST_KEYS),
+  CONFIG_TOP_LEVEL_ALIASES: () => (CONFIG_TOP_LEVEL_ALIASES),
+  CONFIG_TOP_LEVEL_KEYS: () => (CONFIG_TOP_LEVEL_KEYS),
+  CONFIG_VENDOR_KEYS: () => (CONFIG_VENDOR_KEYS)
+});
+/**
+ * Machine-readable config key metadata.
+ *
+ * Validation, normalization and editor hosts share these lists so keys,
+ * aliases and enum values have one source instead of drifting across copies.
+ */
+/** Top-level keys `parseConfig` reads (plus legacy aliases below). */
+const CONFIG_TOP_LEVEL_KEYS = ['project', 'fx', 'package', 'vendor', 'features', 'vendorDir'];
+/** Legacy top-level settings that belong under `project:`. */
+const CONFIG_TOP_LEVEL_ALIASES = {
+    name: 'project.name',
+    fps: 'project.fps',
+    framerate: 'project.framerate',
+    width: 'project.width',
+    height: 'project.height',
+    turbo: 'project.turbo',
+    interpolation: 'project.interpolation',
+    interpolate: 'project.interpolation',
+    hq: 'project.hq',
+    hqPen: 'project.hq',
+    runtime: 'project.runtime',
+    extensions: 'project.extensions',
+    unsandboxed: 'project.unsandboxed',
+};
+/** Keys accepted inside `project:`. */
+const CONFIG_PROJECT_KEYS = [
+    'name',
+    'fps',
+    'framerate',
+    'width',
+    'height',
+    'turbo',
+    'interpolation',
+    'interpolate',
+    'hq',
+    'hqPen',
+    'runtime',
+    'extensions',
+    'unsandboxed',
+];
+/** Old `project:` spellings and their current names. */
+const CONFIG_PROJECT_ALIASES = {
+    interpolate: 'interpolation',
+    hqPen: 'hq',
+};
+/** Keys accepted inside `fx:`. */
+const CONFIG_FX_KEYS = [
+    'version',
+    'features',
+    'tests',
+    'run',
+    'partialSprites',
+    'security',
+    'lint',
+    'vendorDir',
+    'libraries',
+];
+/** Keys accepted inside one `vendor:` entry. */
+const CONFIG_VENDOR_KEYS = [
+    'url',
+    'source',
+    'path',
+    'file',
+    'unsandboxed',
+    'volatile',
+    'sandbox',
+    'name',
+];
+/** Keys accepted inside `fx.lint:`. */
+const CONFIG_LINT_KEYS = ['extends', 'rules'];
+/** Severity spellings accepted in `fx.lint.rules` (and `--rule`). */
+const CONFIG_LINT_LEVEL_ALIASES = {
+    error: 'error',
+    warn: 'warning',
+    warning: 'warning',
+    off: 'off',
+    none: 'off',
+};
+/** Accepted lint rule level names. */
+const CONFIG_LINT_LEVELS = Object.keys(CONFIG_LINT_LEVEL_ALIASES);
+/** Keys accepted inside `fx.security:`. */
+const CONFIG_SECURITY_KEYS = ['network', 'filesystem', 'extensions'];
+/** Modes accepted by `fx.security.extensions`. */
+const CONFIG_SECURITY_MODES = ['sandboxed', 'unsandboxed'];
+/** Keys accepted inside `fx.tests`. */
+const CONFIG_TEST_KEYS = [
+    'enabled',
+    'pattern',
+    'seed',
+    'timeout',
+    'ticksPerSecond',
+    'failOnRuntimeError',
+    'parallel',
+    'slow',
+];
+/** Keys accepted inside `fx.run`. */
+const CONFIG_RUN_KEYS = [
+    'enabled',
+    'pattern',
+    'seed',
+    'timeout',
+    'ticksPerSecond',
+    'failOnRuntimeError',
+];
+/** All config key groups in one object for schema generation. */
+const CONFIG_KEYS = {
+    topLevel: CONFIG_TOP_LEVEL_KEYS,
+    project: CONFIG_PROJECT_KEYS,
+    fx: CONFIG_FX_KEYS,
+    vendor: CONFIG_VENDOR_KEYS,
+    lint: CONFIG_LINT_KEYS,
+    security: CONFIG_SECURITY_KEYS,
+    tests: CONFIG_TEST_KEYS,
+    run: CONFIG_RUN_KEYS,
+};
+//# sourceMappingURL=config-schema.js.map
 
 },
 "./dist/config.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
@@ -6905,11 +7916,12 @@ __webpack_require__.d(__webpack_exports__, {
   parseConfig: () => (parseConfig)
 });
 /* import */ var js_yaml__rspack_import_0 = __webpack_require__("./node_modules/js-yaml/dist/js-yaml.mjs");
-/* import */ var _paths_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/paths.js");
+/* import */ var _paths_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/paths.js");
 /* import */ var _brand_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/brand.js");
 /* import */ var _feature_registry_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/feature-registry.js");
 /* import */ var _lint_config_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/lint/config.js");
 /* import */ var _config_diagnostics_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/config-diagnostics.js");
+/* import */ var _config_schema_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/config-schema.js");
 /**
  * `fx.yaml`/`fx.yml` project configuration and PenguinMod config emission.
  *
@@ -6926,8 +7938,11 @@ __webpack_require__.d(__webpack_exports__, {
 
 
 
+
 const DEFAULT_PROJECT = {
-    name: `${_brand_js__rspack_import_2.productName()} Project`,
+    get name() {
+        return `${_brand_js__rspack_import_2.productName()} Project`;
+    },
     framerate: 30,
     width: 480,
     height: 360,
@@ -7030,11 +8045,11 @@ function normalizeTestConfig(value) {
         return { enabled: true, ...DEFAULT_TESTS };
     if (!isPlainObject(value))
         throw new Error(`${_brand_js__rspack_import_2.configFilename()}: fx.tests must be true, false, or a mapping`);
-    const unknown = Object.keys(value).filter((key) => key !== 'enabled' && !Object.hasOwn(DEFAULT_TESTS, key));
+    const unknown = Object.keys(value).filter((key) => !_config_schema_js__rspack_import_5.CONFIG_TEST_KEYS.includes(key));
     if (unknown.length)
         throw new Error(`${_brand_js__rspack_import_2.configFilename()}: unknown fx.tests setting(s): ${unknown
             .map((key) => `"${key}"`)
-            .join(', ')}${unknownSettingHint(unknown[0], ['enabled', ...Object.keys(DEFAULT_TESTS)])}`);
+            .join(', ')}${unknownSettingHint(unknown[0], _config_schema_js__rspack_import_5.CONFIG_TEST_KEYS)}`);
     // A mapping may stay in the file while the feature is off, so switching it
     // back on does not lose the configured pattern, timeout, and so on.
     if (value.enabled === false)
@@ -7088,11 +8103,11 @@ function normalizeRunConfig(value) {
         return { enabled: true, ...DEFAULT_RUN };
     if (!isPlainObject(value))
         throw new Error(`${_brand_js__rspack_import_2.configFilename()}: fx.run must be true, false, or a mapping`);
-    const unknown = Object.keys(value).filter((key) => key !== 'enabled' && !Object.hasOwn(DEFAULT_RUN, key));
+    const unknown = Object.keys(value).filter((key) => !_config_schema_js__rspack_import_5.CONFIG_RUN_KEYS.includes(key));
     if (unknown.length)
         throw new Error(`${_brand_js__rspack_import_2.configFilename()}: unknown fx.run setting(s): ${unknown
             .map((key) => `"${key}"`)
-            .join(', ')}${unknownSettingHint(unknown[0], ['enabled', ...Object.keys(DEFAULT_RUN)])}`);
+            .join(', ')}${unknownSettingHint(unknown[0], _config_schema_js__rspack_import_5.CONFIG_RUN_KEYS)}`);
     // See normalizeTestConfig: a disabled mapping keeps its settings.
     if (value.enabled === false)
         return false;
@@ -7501,9 +8516,9 @@ function normalizeSecurity(raw, makeError = (message) => new Error(message)) {
         return security;
     if (!isPlainObject(raw))
         throw makeError('fx.security must be a mapping');
-    const unknown = Object.keys(raw).filter((key) => !['network', 'filesystem', 'extensions'].includes(key));
+    const unknown = Object.keys(raw).filter((key) => !_config_schema_js__rspack_import_5.CONFIG_SECURITY_KEYS.includes(key));
     if (unknown.length)
-        throw makeError(`unknown fx.security setting(s): ${unknown.map((key) => `"${key}"`).join(', ')}${unknownSettingHint(unknown[0], ['network', 'filesystem', 'extensions'])}`);
+        throw makeError(`unknown fx.security setting(s): ${unknown.map((key) => `"${key}"`).join(', ')}${unknownSettingHint(unknown[0], _config_schema_js__rspack_import_5.CONFIG_SECURITY_KEYS)}`);
     if (raw.network !== undefined) {
         if (typeof raw.network !== 'boolean')
             throw makeError('fx.security.network must be true or false');
@@ -7515,7 +8530,7 @@ function normalizeSecurity(raw, makeError = (message) => new Error(message)) {
         security.filesystem = raw.filesystem;
     }
     if (raw.extensions !== undefined) {
-        if (raw.extensions !== 'sandboxed' && raw.extensions !== 'unsandboxed')
+        if (!_config_schema_js__rspack_import_5.CONFIG_SECURITY_MODES.includes(raw.extensions))
             throw makeError('fx.security.extensions must be "sandboxed" or "unsandboxed"');
         security.extensions = raw.extensions;
     }
@@ -7566,13 +8581,20 @@ function normalizeFx(raw = {}) {
 /**
  * Parse a YAML config string.
  * @param {string} text
+ * @param {string} [file] config filename for error messages; defaults to the brand filename
  * @returns {{project: typeof DEFAULT_PROJECT, fx: typeof DEFAULT_FX, package: typeof DEFAULT_PACKAGE, vendor: object[], vendorDir: string, raw: object}}
  */
-function parseConfig(text) {
-    const raw = (js_yaml__rspack_import_0.load(text) || {});
+function parseConfig(text, file = _brand_js__rspack_import_2.configFilename()) {
+    let raw;
+    try {
+        raw = (js_yaml__rspack_import_0.load(text) || {});
+    }
+    catch (error) {
+        throw _config_diagnostics_js__rspack_import_4.yamlConfigError(error, file);
+    }
     if (typeof raw !== 'object' || Array.isArray(raw))
         throw new Error(`${_brand_js__rspack_import_2.configFilename()} must contain a mapping at the top level`);
-    const diagnostics = _config_diagnostics_js__rspack_import_4.validateConfigText(text, { file: _brand_js__rspack_import_2.configFilename() });
+    const diagnostics = _config_diagnostics_js__rspack_import_4.validateConfigText(text, { file });
     if (raw.fx != null && (typeof raw.fx !== 'object' || Array.isArray(raw.fx)))
         throw new Error(`${_brand_js__rspack_import_2.configFilename()} must contain an "fx" mapping`);
     const fx = normalizeFx(raw.fx || {});
@@ -7602,14 +8624,14 @@ function parseConfig(text) {
  * @param dir directory to start from
  */
 function findConfigPath(fs, dir) {
-    let current = _paths_js__rspack_import_5.normalizePath(dir);
+    let current = _paths_js__rspack_import_6.normalizePath(dir);
     for (;;) {
         for (const name of _brand_js__rspack_import_2.configFilenames()) {
-            const candidate = _paths_js__rspack_import_5.joinPath(current, name);
+            const candidate = _paths_js__rspack_import_6.joinPath(current, name);
             if (fs.exists(candidate))
                 return candidate;
         }
-        const parent = _paths_js__rspack_import_5.dirname(current);
+        const parent = _paths_js__rspack_import_6.dirname(current);
         if (parent === current)
             return null;
         current = parent;
@@ -7624,7 +8646,7 @@ function findConfigPath(fs, dir) {
 function loadConfigFrom(fs, dir) {
     const found = findConfigPath(fs, dir);
     if (found) {
-        const { project, fx, package: pkg, vendor, features, vendorDir, raw, diagnostics, } = parseConfig(fs.readText(found));
+        const { project, fx, package: pkg, vendor, features, vendorDir, raw, diagnostics, } = parseConfig(fs.readText(found), found);
         return {
             project,
             fx,
@@ -11565,6 +12587,7 @@ const PUNCTUATION = [
     '>=',
     '&&',
     '||',
+    '??',
     '{',
     '}',
     '(',
@@ -11859,6 +12882,11 @@ function staticValue(expr) {
         case 'Binary': {
             const left = staticValue(expr.left);
             const right = staticValue(expr.right);
+            if (expr.op === '??') {
+                if (left === null)
+                    return null;
+                return String(left) === '' ? right : left;
+            }
             if (expr.op === 'and') {
                 if (left !== null && !truthy(left))
                     return false;
@@ -11980,6 +13008,14 @@ function countStatements(statements) {
                 visit(statement.body);
                 visit(statement.else);
             }
+            else if (statement.type === 'Match') {
+                for (const kase of statement.cases || [])
+                    visit(kase.body);
+                visit(statement.else);
+            }
+            else if (statement.type === 'Defer') {
+                visit(statement.body);
+            }
         }
     };
     visit(statements);
@@ -11991,6 +13027,12 @@ function alwaysReturns(statements) {
         if (statement.type === 'Return')
             return true;
         if (statement.type === 'If' && statement.else && alwaysReturns(statement.then) && alwaysReturns(statement.else)) {
+            return true;
+        }
+        if (statement.type === 'Match' &&
+            statement.else &&
+            statement.cases.every((kase) => alwaysReturns(kase.body)) &&
+            alwaysReturns(statement.else)) {
             return true;
         }
     }
@@ -12372,6 +13414,21 @@ class Analyzer {
                 this.walkStatements(statement.body, this.enterBlock(statement, state));
                 break;
             }
+            case 'Match': {
+                this.walkExpression(statement.value, state);
+                for (const kase of statement.cases || []) {
+                    for (const label of kase.labels || [])
+                        this.walkExpression(label, state);
+                    this.walkStatements(kase.body, this.enterBlock(statement, state));
+                }
+                this.walkStatements(statement.else, this.enterBlock(statement, state));
+                break;
+            }
+            case 'Defer':
+                this.walkStatements(statement.body, this.enterBlock(statement, state));
+                break;
+            case 'FakeDecl':
+                break;
             case 'Return':
                 if (state.funcDepth === 0) {
                     this.report('FX307', statement.loc, '`return` is only valid inside a function.', { length: 6 });
@@ -12469,6 +13526,14 @@ class Analyzer {
                 if (this.bodyYields(statement.then, state) || this.bodyYields(statement.else, state)) {
                     return true;
                 }
+            }
+            else if (statement.type === 'Match') {
+                for (const kase of statement.cases || []) {
+                    if (this.bodyYields(kase.body, state))
+                        return true;
+                }
+                if (this.bodyYields(statement.else, state))
+                    return true;
             }
         }
         return false;
@@ -13085,7 +14150,8 @@ __webpack_require__.d(__webpack_exports__, {
   parseRuleOption: () => (parseRuleOption),
   resolveRuleSeverities: () => (resolveRuleSeverities)
 });
-/* import */ var _rules_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/lint/rules.js");
+/* import */ var _config_schema_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/config-schema.js");
+/* import */ var _rules_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/lint/rules.js");
 /**
  * `fx.lint` configuration and rule selection.
  *
@@ -13094,16 +14160,10 @@ __webpack_require__.d(__webpack_exports__, {
  * dependencies), so configuration loading stays side-effect free.
  */
 
+
 const DEFAULT_LINT = {
     extends: 'recommended',
     rules: {},
-};
-const SEVERITY_ALIASES = {
-    error: 'error',
-    warn: 'warning',
-    warning: 'warning',
-    off: 'off',
-    none: 'off',
 };
 /**
  * Normalize a severity string.
@@ -13113,7 +14173,8 @@ const SEVERITY_ALIASES = {
 function normalizeSeverity(value) {
     if (typeof value !== 'string')
         return null;
-    return SEVERITY_ALIASES[value.trim().toLowerCase()] ?? null;
+    const key = value.trim().toLowerCase();
+    return _config_schema_js__rspack_import_0.CONFIG_LINT_LEVEL_ALIASES[key] ?? null;
 }
 /**
  * Validate and normalize an `fx.lint` mapping.
@@ -13128,25 +14189,25 @@ function normalizeLintConfig(raw = {}, makeError = (message) => new Error(messag
         return lint;
     if (typeof raw !== 'object' || Array.isArray(raw))
         throw makeError('fx.lint must be a mapping');
-    const unknownKeys = Object.keys(raw).filter((key) => !['extends', 'rules'].includes(key));
+    const unknownKeys = Object.keys(raw).filter((key) => !_config_schema_js__rspack_import_0.CONFIG_LINT_KEYS.includes(key));
     if (unknownKeys.length)
         throw makeError(`unknown fx.lint setting(s): ${unknownKeys.map((key) => `"${key}"`).join(', ')}`);
     if (raw.extends != null) {
         if (typeof raw.extends !== 'string')
             throw makeError('fx.lint.extends must be a preset name');
         const preset = raw.extends.trim().toLowerCase();
-        if (!_rules_js__rspack_import_0.PRESET_NAMES.includes(preset))
-            throw makeError(`unknown lint preset ${JSON.stringify(raw.extends)}; ` + `expected one of: ${_rules_js__rspack_import_0.PRESET_NAMES.join(', ')}`);
+        if (!_rules_js__rspack_import_1.PRESET_NAMES.includes(preset))
+            throw makeError(`unknown lint preset ${JSON.stringify(raw.extends)}; ` + `expected one of: ${_rules_js__rspack_import_1.PRESET_NAMES.join(', ')}`);
         lint.extends = preset;
     }
     if (raw.rules != null) {
         if (typeof raw.rules !== 'object' || Array.isArray(raw.rules))
             throw makeError('fx.lint.rules must be a mapping of rule ID to severity');
         for (const [rawId, rawSeverity] of Object.entries(raw.rules)) {
-            const rule = _rules_js__rspack_import_0.ruleById(rawId);
+            const rule = _rules_js__rspack_import_1.ruleById(rawId);
             if (!rule)
                 throw makeError(`unknown lint rule ${JSON.stringify(rawId)} in fx.lint.rules`);
-            if (_rules_js__rspack_import_0.META_RULE_IDS.includes(rule.id))
+            if (_rules_js__rspack_import_1.META_RULE_IDS.includes(rule.id))
                 throw makeError(`fx.lint.rules cannot configure ${rule.id}`);
             const severity = normalizeSeverity(rawSeverity);
             if (!severity)
@@ -13165,10 +14226,10 @@ function normalizeLintConfig(raw = {}, makeError = (message) => new Error(messag
  * @returns {string}
  */
 function effectivePreset(lint = DEFAULT_LINT, strict = false) {
-    const configured = _rules_js__rspack_import_0.PRESET_NAMES.includes(lint?.extends) ? lint.extends : DEFAULT_LINT.extends;
+    const configured = _rules_js__rspack_import_1.PRESET_NAMES.includes(lint?.extends) ? lint.extends : DEFAULT_LINT.extends;
     if (!strict)
         return configured;
-    return _rules_js__rspack_import_0.PRESET_NAMES.indexOf(configured) >= _rules_js__rspack_import_0.PRESET_NAMES.indexOf('strict') ? configured : 'strict';
+    return _rules_js__rspack_import_1.PRESET_NAMES.indexOf(configured) >= _rules_js__rspack_import_1.PRESET_NAMES.indexOf('strict') ? configured : 'strict';
 }
 /**
  * Resolve every rule's effective severity for a lint run.
@@ -13183,16 +14244,16 @@ function effectivePreset(lint = DEFAULT_LINT, strict = false) {
  */
 function resolveRuleSeverities(lint = DEFAULT_LINT, { strict = false, overrides = {} } = {}) {
     const presetName = effectivePreset(lint, strict);
-    const enabled = new Set(_rules_js__rspack_import_0.PRESETS[presetName] ?? _rules_js__rspack_import_0.PRESETS.recommended);
+    const enabled = new Set(_rules_js__rspack_import_1.PRESETS[presetName] ?? _rules_js__rspack_import_1.PRESETS.recommended);
     const severities = new Map();
-    for (const id of Object.keys(_rules_js__rspack_import_0.RULES)) {
-        if (_rules_js__rspack_import_0.META_RULE_IDS.includes(id))
+    for (const id of Object.keys(_rules_js__rspack_import_1.RULES)) {
+        if (_rules_js__rspack_import_1.META_RULE_IDS.includes(id))
             continue;
-        severities.set(id, enabled.has(id) ? (_rules_js__rspack_import_0.RULES[id]?.severity ?? 'warning') : 'off');
+        severities.set(id, enabled.has(id) ? (_rules_js__rspack_import_1.RULES[id]?.severity ?? 'warning') : 'off');
     }
     const apply = (rawOverrides) => {
         for (const [rawId, rawSeverity] of Object.entries(rawOverrides || {})) {
-            const rule = _rules_js__rspack_import_0.ruleById(rawId);
+            const rule = _rules_js__rspack_import_1.ruleById(rawId);
             if (!rule)
                 continue;
             const severity = normalizeSeverity(rawSeverity);
@@ -14243,8 +15304,11 @@ class Parser {
             }
             else if (this.atIdent('test') &&
                 this.peek(1).type === 'string' &&
-                this.peek(2).type === 'punct' &&
-                this.peek(2).value === '{') {
+                ((this.peek(2).type === 'punct' && this.peek(2).value === '{') ||
+                    (this.peek(2).type === 'ident' &&
+                        this.peek(2).value === 'with' &&
+                        this.peek(3).type === 'ident' &&
+                        this.peek(3).value === 'seed'))) {
                 tests.push(this.parseTestDecl());
             }
             else if (this.atIdent('include') && this.peek(1).type === 'string') {
@@ -14267,8 +15331,80 @@ class Parser {
     parseTestDecl() {
         const tok = this.expect('test');
         const name = this.expectType('string', 'a test name string').value;
+        let seed = null;
+        if (this.atIdent('with')) {
+            this.next();
+            if (!this.atIdent('seed'))
+                this.fail('Expected "seed" after "with"');
+            this.next();
+            let sign = 1;
+            if (this.eat('-'))
+                sign = -1;
+            const seedTok = this.expectType('number', 'a seed number');
+            seed = sign * Number(seedTok.value);
+            if (!Number.isFinite(seed))
+                this.fail('Test seed must be a finite number', seedTok);
+        }
         const { body, open, close } = this.parseBlockBody(true);
-        return this.span({ type: 'TestDecl', name, body, loc: tok }, open, close);
+        return this.span({ type: 'TestDecl', name, seed, body, loc: tok }, open, close);
+    }
+    /** `fake Target.block(name) returns expr;` — only valid in test files. */
+    parseFake() {
+        const tok = this.expect('fake');
+        const name = this.parseQualifiedName();
+        this.expect('(');
+        const params = [];
+        if (!this.atPunct(')')) {
+            do {
+                params.push(this.expectIdent());
+            } while (this.eat(','));
+        }
+        this.expect(')');
+        let returns = null;
+        if (this.atIdent('returns')) {
+            this.next();
+            returns = this.parseExpression();
+        }
+        this.expect(';');
+        return { type: 'FakeDecl', name: name.name, segments: name.segments, params, returns, loc: tok };
+    }
+    /** `defer { ... }` — direct cleanup for a script or function body. */
+    parseDefer() {
+        const tok = this.expect('defer');
+        const { body, open, close } = this.parseBlockBody(true);
+        return this.span({ type: 'Defer', body, loc: tok }, open, close);
+    }
+    /** `match value { case a, b { ... } else { ... } }` */
+    parseMatch() {
+        const tok = this.expect('match');
+        const value = this.parseExpression();
+        const open = this.expect('{');
+        const cases = [];
+        while (this.atIdent('case')) {
+            const caseTok = this.next();
+            const labels = [];
+            do {
+                labels.push(this.parseExpression());
+            } while (this.eat(','));
+            const block = this.parseBlockBody(true);
+            const caseNode = { type: 'MatchCase', labels, body: block.body, loc: caseTok };
+            this.span(caseNode, block.open, block.close);
+            cases.push(caseNode);
+        }
+        let elseBody = null;
+        let elseOpen = null;
+        let elseClose = null;
+        if (this.atIdent('else')) {
+            this.next();
+            const block = this.parseBlockBody(true);
+            elseBody = block.body;
+            elseOpen = block.open;
+            elseClose = block.close;
+        }
+        const close = this.expect('}');
+        if (cases.length === 0)
+            this.fail('match needs at least one case', tok);
+        return this.span({ type: 'Match', value, cases, else: elseBody, loc: tok }, open, close, elseOpen, elseClose);
     }
     /** `expect <expression>[, "message"];` */
     parseExpect() {
@@ -14354,6 +15490,16 @@ class Parser {
                     break;
                 case 'if':
                     return this.parseIf();
+                case 'match':
+                    return this.parseMatch();
+                case 'defer':
+                    if (this.peek(1).type === 'punct' && this.peek(1).value === '{')
+                        return this.parseDefer();
+                    break;
+                case 'fake':
+                    if (this.peek(1).type === 'ident')
+                        return this.parseFake();
+                    break;
                 case 'repeat':
                     return this.parseRepeat();
                 case 'while':
@@ -14747,11 +15893,21 @@ class Parser {
         return this.parseOr();
     }
     parseOr() {
-        let left = this.parseAnd();
+        let left = this.parseDefault();
         while (this.atIdent('or') || this.atPunct('||')) {
             this.next();
-            const right = this.parseAnd();
+            const right = this.parseDefault();
             left = { type: 'Binary', op: 'or', left, right, loc: left.loc };
+        }
+        return left;
+    }
+    /** `left ?? right`, tighter than `or` and looser than `and`. */
+    parseDefault() {
+        let left = this.parseAnd();
+        while (this.atPunct('??')) {
+            this.next();
+            const right = this.parseAnd();
+            left = { type: 'Binary', op: '??', left, right, loc: left.loc };
         }
         return left;
     }
@@ -15005,7 +16161,7 @@ const PRODUCT_DATA = {
             "sourceExtension": ".tfx"
         }
     },
-    "version": "2.3.2-alpha.2"
+    "version": "1.2.0"
 };
 //# sourceMappingURL=product-data.js.map
 
@@ -15014,14 +16170,24 @@ const PRODUCT_DATA = {
 __webpack_require__.r(__webpack_exports__);
 __webpack_require__.d(__webpack_exports__, {
   DEFAULT_PRODUCT: () => (DEFAULT_PRODUCT),
-  loadProduct: () => (loadProduct)
+  loadProduct: () => (loadProduct),
+  setProduct: () => (setProduct)
 });
 /* import */ var _product_data_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/product-data.js");
 
 /** Metadata generated from `product.yaml`. */
 const DEFAULT_PRODUCT = _product_data_js__rspack_import_0.PRODUCT_DATA;
+let productOverride = null;
+/** Replace the product metadata for this process, or clear it with null. */
+function setProduct(product) {
+    if (product == null) {
+        productOverride = null;
+        return;
+    }
+    productOverride = { ...DEFAULT_PRODUCT, ...product };
+}
 function loadProduct() {
-    return DEFAULT_PRODUCT;
+    return productOverride ?? DEFAULT_PRODUCT;
 }
 //# sourceMappingURL=product.js.map
 
@@ -15042,33 +16208,40 @@ __webpack_require__.d(__webpack_exports__, {
 });
 /* import */ var _brand_js__rspack_import_12 = /*#__PURE__*/ __webpack_require__("./dist/brand.js");
 /* import */ var _compiler_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/compiler.js");
-/* import */ var _decompiler_js__rspack_import_19 = /*#__PURE__*/ __webpack_require__("./dist/decompiler.js");
+/* import */ var _compile_cache_js__rspack_import_11 = /*#__PURE__*/ __webpack_require__("./dist/compile-cache.js");
+/* import */ var _decompiler_js__rspack_import_23 = /*#__PURE__*/ __webpack_require__("./dist/decompiler.js");
 /* import */ var _config_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/config.js");
-/* import */ var _extensions_js__rspack_import_21 = /*#__PURE__*/ __webpack_require__("./dist/extensions.js");
-/* import */ var _extension_urls_js__rspack_import_22 = /*#__PURE__*/ __webpack_require__("./dist/extension-urls.js");
-/* import */ var _lint_analyze_js__rspack_import_18 = /*#__PURE__*/ __webpack_require__("./dist/lint/analyze.js");
-/* import */ var _linter_js__rspack_import_13 = /*#__PURE__*/ __webpack_require__("./dist/linter.js");
+/* import */ var _config_js__rspack_import_10 = /*#__PURE__*/ __webpack_require__("./dist/feature-registry.js");
+/* import */ var _extensions_js__rspack_import_25 = /*#__PURE__*/ __webpack_require__("./dist/extensions.js");
+/* import */ var _extension_urls_js__rspack_import_26 = /*#__PURE__*/ __webpack_require__("./dist/extension-urls.js");
+/* import */ var _lint_analyze_js__rspack_import_22 = /*#__PURE__*/ __webpack_require__("./dist/lint/analyze.js");
+/* import */ var _linter_js__rspack_import_17 = /*#__PURE__*/ __webpack_require__("./dist/linter.js");
 /* import */ var _paths_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/paths.js");
 /* import */ var _parser_js__rspack_import_7 = /*#__PURE__*/ __webpack_require__("./dist/parser.js");
 /* import */ var _project_js__rspack_import_8 = /*#__PURE__*/ __webpack_require__("./dist/project.js");
 /* import */ var _source_resolution_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/source-resolution.js");
-/* import */ var _project_catalog_js__rspack_import_9 = /*#__PURE__*/ __webpack_require__("./dist/project-catalog.js");
+/* import */ var _project_catalog_js__rspack_import_14 = /*#__PURE__*/ __webpack_require__("./dist/project-catalog.js");
 /* import */ var _project_files_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/project-files.js");
 /* import */ var _test_pattern_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/test/pattern.js");
 /* import */ var _run_pattern_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/run/pattern.js");
-/* import */ var _archive_js__rspack_import_10 = /*#__PURE__*/ __webpack_require__("./dist/archive.js");
-/* import */ var _extended_json_js__rspack_import_20 = /*#__PURE__*/ __webpack_require__("./dist/extended-json.js");
-/* import */ var _test_parse_js__rspack_import_15 = /*#__PURE__*/ __webpack_require__("./dist/test/parse.js");
-/* import */ var _test_discover_js__rspack_import_14 = /*#__PURE__*/ __webpack_require__("./dist/test/discover.js");
-/* import */ var _run_discover_js__rspack_import_16 = /*#__PURE__*/ __webpack_require__("./dist/run/discover.js");
-/* import */ var _run_parse_js__rspack_import_17 = /*#__PURE__*/ __webpack_require__("./dist/run/parse.js");
-/* import */ var _manifest_js__rspack_import_11 = /*#__PURE__*/ __webpack_require__("./dist/manifest.js");
+/* import */ var _archive_js__rspack_import_15 = /*#__PURE__*/ __webpack_require__("./dist/archive.js");
+/* import */ var _extended_json_js__rspack_import_24 = /*#__PURE__*/ __webpack_require__("./dist/extended-json.js");
+/* import */ var _test_parse_js__rspack_import_19 = /*#__PURE__*/ __webpack_require__("./dist/test/parse.js");
+/* import */ var _test_discover_js__rspack_import_18 = /*#__PURE__*/ __webpack_require__("./dist/test/discover.js");
+/* import */ var _run_discover_js__rspack_import_20 = /*#__PURE__*/ __webpack_require__("./dist/run/discover.js");
+/* import */ var _run_parse_js__rspack_import_21 = /*#__PURE__*/ __webpack_require__("./dist/run/parse.js");
+/* import */ var _manifest_js__rspack_import_16 = /*#__PURE__*/ __webpack_require__("./dist/manifest.js");
+/* import */ var _timing_js__rspack_import_13 = /*#__PURE__*/ __webpack_require__("./dist/timing.js");
+/* import */ var _sha256_js__rspack_import_9 = /*#__PURE__*/ __webpack_require__("./dist/sha256.js");
 /**
  * Public project, lint, config and archive helpers.
  *
  * Every function takes a virtual file set and returns data. No function reads
  * the host filesystem, prints output, or depends on a terminal.
  */
+
+
+
 
 
 
@@ -15175,12 +16348,12 @@ function resolveSources(fs, loaded, options) {
         runPattern,
     }, options.parseCache).map((entry) => ({ file: entry.file, source: entry.source }));
 }
-function compilerFor(fs, loaded, entries, options, extensionResult) {
+function compilerFor(fs, loaded, entries, options, extensionResult, extra = {}) {
     const configDir = loaded.path ? _paths_js__rspack_import_5.dirname(loaded.path) : '/';
     const baseDir = configDir;
     return new _compiler_js__rspack_import_6.Compiler({
         project: loaded.project,
-        catalog: { ...extensionResult.catalog, ...(options.catalog ?? {}) },
+        catalog: extra.catalogOverride ?? { ...extensionResult.catalog, ...(options.catalog ?? {}) },
         extensionUrls: {
             ...extensionResult.extensionUrls,
             ...(options.extensionUrls ?? {}),
@@ -15189,6 +16362,8 @@ function compilerFor(fs, loaded, entries, options, extensionResult) {
         runMode: options.runMode,
         file: _project_files_js__rspack_import_0.projectRelativePath(entries[0]?.file ?? '/input.tfx'),
         stableIds: options.stableIds !== false,
+        seedBroadcasts: extra.seedBroadcasts,
+        recordTiming: extra.recordTiming,
         loadAsset: (assetPath, loc) => {
             const from = loc && loc.file ? _paths_js__rspack_import_5.dirname(String(loc.file)) : baseDir;
             const resolved = _paths_js__rspack_import_5.isAbsolutePath(assetPath) ? assetPath : _paths_js__rspack_import_5.resolvePath(from, assetPath);
@@ -15240,29 +16415,497 @@ function publicExtensionMetadata(extensionResult) {
         warnings: [],
     }));
 }
+function configFileFingerprint(fs, loaded) {
+    if (!loaded?.path || !fs.exists(loaded.path) || fs.isDirectory(loaded.path))
+        return { path: null, hash: '' };
+    return { path: _project_files_js__rspack_import_0.projectRelativePath(loaded.path), hash: _sha256_js__rspack_import_9.sha256(fs.readBytes(loaded.path)) };
+}
+/** Hash every input that can change a vendored extension or lock check. */
+function vendorInputFingerprint(fs, loaded) {
+    const configDir = loaded?.path ? _paths_js__rspack_import_5.dirname(loaded.path) : '/';
+    const records = [];
+    const seenPaths = new Set();
+    const addFile = (path) => {
+        if (!fs.exists(path) || fs.isDirectory(path))
+            return;
+        const normalized = _paths_js__rspack_import_5.normalizePath(_paths_js__rspack_import_5.resolvePath('/', path));
+        if (seenPaths.has(normalized))
+            return;
+        seenPaths.add(normalized);
+        records.push({ path: _project_files_js__rspack_import_0.projectRelativePath(normalized), hash: _sha256_js__rspack_import_9.sha256(fs.readBytes(normalized)) });
+    };
+    addFile(_paths_js__rspack_import_5.joinPath(configDir, 'fx.lock'));
+    records.push({ vendor: loaded?.vendor ?? [] });
+    records.push({ features: loaded?.features ?? [] });
+    records.push({ extensions: loaded?.project?.extensions ?? [] });
+    for (const entry of loaded?.vendor ?? []) {
+        if (entry?.local && entry.source)
+            addFile(_paths_js__rspack_import_5.resolvePath(configDir, String(entry.source)));
+    }
+    for (const feature of loaded?.features ?? []) {
+        if (feature?.file)
+            addFile(_paths_js__rspack_import_5.resolvePath(configDir, String(feature.file)));
+    }
+    for (const extension of loaded?.project?.extensions ?? []) {
+        const value = String(extension);
+        if (/^data:/i.test(value) || /^https?:\/\//i.test(value)) {
+            records.push({ inlineExtension: value });
+        }
+        else {
+            addFile(_paths_js__rspack_import_5.resolvePath(configDir, value));
+            addFile(_paths_js__rspack_import_5.resolvePath('/', value));
+        }
+    }
+    const vendorDir = _paths_js__rspack_import_5.resolvePath(configDir, String(loaded?.vendorDir ?? loaded?.fx?.vendorDir ?? _config_js__rspack_import_10.DEFAULT_VENDOR_DIR));
+    if (fs.exists(vendorDir) && fs.isDirectory(vendorDir)) {
+        for (const file of fs.listFiles(vendorDir))
+            addFile(file);
+    }
+    return _compile_cache_js__rspack_import_11.stableHash(records);
+}
+function commonCacheInputs(loaded, options, config, vendorInputHash) {
+    return {
+        format: _compile_cache_js__rspack_import_11.COMPILE_CACHE_FORMAT,
+        compilerAbi: _compile_cache_js__rspack_import_11.COMPILER_ABI_VERSION,
+        fxVersion: _brand_js__rspack_import_12.productVersion(),
+        configPath: config.path,
+        configHash: config.hash,
+        vendorInputHash,
+        project: loaded.project,
+        fx: {
+            partialSprites: Boolean(loaded.fx?.partialSprites),
+            features: loaded.fx?.features ?? {},
+            libraries: loaded.fx?.libraries ?? [],
+            vendorDir: loaded.fx?.vendorDir ?? loaded.vendorDir ?? _config_js__rspack_import_10.DEFAULT_VENDOR_DIR,
+        },
+        security: loaded.security,
+        runMode: Boolean(options.runMode),
+        stableIds: options.stableIds !== false,
+        projectConfig: options.projectConfig ?? null,
+        fxConfig: options.fxConfig ?? null,
+        useConfigFile: options.useConfigFile !== false,
+        extensionUrls: options.extensionUrls ?? {},
+        catalog: options.catalog ?? null,
+        trustedExtensions: options.trustedExtensions ?? [],
+    };
+}
+function fileCacheKey(commonHash, file, source) {
+    return `file-${_sha256_js__rspack_import_9.sha256(`${commonHash}\0${_project_files_js__rspack_import_0.projectRelativePath(file)}\0${_sha256_js__rspack_import_9.sha256(source)}`)}`;
+}
+/** Cached hashes of parsed AST nodes, reused while the node object is unchanged. */
+const astPartHashes = new WeakMap();
+function astPartHash(value) {
+    if (value && typeof value === 'object') {
+        const cached = astPartHashes.get(value);
+        if (cached)
+            return cached;
+        const hash = _sha256_js__rspack_import_9.sha256(JSON.stringify(value) ?? 'undefined');
+        astPartHashes.set(value, hash);
+        return hash;
+    }
+    return _sha256_js__rspack_import_9.sha256(JSON.stringify(value) ?? 'undefined');
+}
+/** Hash one target body from its ordered top-level nodes and routed comments. */
+function targetBodyHash(kind, name, nodes, comments) {
+    const parts = [kind, name];
+    for (const node of nodes)
+        parts.push(astPartHash(node));
+    parts.push('comments');
+    for (const comment of comments)
+        parts.push(astPartHash(comment));
+    return _sha256_js__rspack_import_9.sha256(parts.join('\0'));
+}
+function commentsForTarget(ast, kind, name) {
+    const standalone = ast.standaloneComments ?? [];
+    const spriteNames = new Set((ast.sprites ?? []).map((sprite) => String(sprite.name)));
+    return standalone.filter((comment) => {
+        const targetName = comment.target != null ? String(comment.target) : null;
+        if (kind === 'stage') {
+            return Boolean(comment.stage) || targetName == null || !spriteNames.has(targetName);
+        }
+        return !comment.stage && targetName === name;
+    });
+}
+function targetUnits(ast, commonHash, computeKeys) {
+    const units = [];
+    const stageBodyHash = computeKeys
+        ? targetBodyHash('stage', 'Stage', [...(ast.stage?.body ?? []), ...(ast.topItems ?? [])], commentsForTarget(ast, 'stage', 'Stage'))
+        : '';
+    units.push({
+        kind: 'stage',
+        name: 'Stage',
+        label: 'stage',
+        spec: { kind: 'stage' },
+        bodyHash: stageBodyHash,
+        cacheKey: computeKeys ? `target-${_sha256_js__rspack_import_9.sha256(`${commonHash}\0stage\0Stage\0${stageBodyHash}`)}` : '',
+    });
+    for (const sprite of ast.sprites ?? []) {
+        const name = String(sprite.name);
+        const bodyHash = computeKeys
+            ? targetBodyHash('sprite', name, sprite.body ?? [], commentsForTarget(ast, 'sprite', name))
+            : '';
+        units.push({
+            kind: 'sprite',
+            name,
+            label: `sprite:${name}`,
+            spec: { kind: 'sprite', sprite },
+            bodyHash,
+            cacheKey: computeKeys ? `target-${_sha256_js__rspack_import_9.sha256(`${commonHash}\0sprite\0${name}\0${bodyHash}`)}` : '',
+        });
+    }
+    return units;
+}
+function extensionFingerprints(extensionResult) {
+    const map = {};
+    for (const entry of extensionResult?.extensions ?? []) {
+        const id = String(entry.id);
+        map[id] = _compile_cache_js__rspack_import_11.stableHash({
+            id,
+            builtin: Boolean(entry.builtin),
+            sourceHash: entry.sourceHash ?? null,
+            sandboxMode: entry.sandboxMode ?? null,
+            requiresUnsandboxed: Boolean(entry.requiresUnsandboxed),
+            trusted: Boolean(entry.trusted),
+            catalog: entry.catalog ?? {},
+        });
+    }
+    return map;
+}
+function globalInterfaceMap(entries) {
+    const map = {};
+    for (const entry of entries)
+        map[`${entry.kind}:${entry.name}`] = _compile_cache_js__rspack_import_11.stableHash(entry);
+    return map;
+}
+function currentAssetHash(fs, configDir, dep) {
+    const from = dep.file ? _paths_js__rspack_import_5.dirname(dep.file) : configDir;
+    const resolved = _paths_js__rspack_import_5.isAbsolutePath(dep.path) ? dep.path : _paths_js__rspack_import_5.resolvePath(from, dep.path);
+    if (!fs.exists(resolved) || fs.isDirectory(resolved))
+        return null;
+    try {
+        return _sha256_js__rspack_import_9.sha256(fs.readBytes(resolved));
+    }
+    catch {
+        return null;
+    }
+}
+function isCachedTargetFor(record, unit) {
+    return record.target.kind === unit.kind && record.target.name === unit.name;
+}
+async function validateCachedTarget({ record, unit, globals, extensions, access, fs, configDir, }) {
+    if (!isCachedTargetFor(record, unit))
+        return { ok: false, reason: 'target-identity' };
+    for (const [key, fingerprint] of Object.entries(record.dependencies.globals)) {
+        if (globals[key] !== fingerprint)
+            return { ok: false, reason: `global:${key}` };
+    }
+    for (const [id, fingerprint] of Object.entries(record.dependencies.extensions)) {
+        const current = extensions[id] ?? _compile_cache_js__rspack_import_11.stableHash({ missingExtension: id });
+        if (current !== fingerprint)
+            return { ok: false, reason: `extension:${id}` };
+    }
+    for (const dep of record.dependencies.assets) {
+        if (currentAssetHash(fs, configDir, dep) !== dep.hash) {
+            return { ok: false, reason: `asset:${dep.path}` };
+        }
+    }
+    const assets = new Map();
+    const entries = Object.entries(record.assetKeys);
+    const blobs = await Promise.all(entries.map(([, hash]) => access.read(`asset-${hash}`, _compile_cache_js__rspack_import_11.isCachedAssetRecord)));
+    for (let index = 0; index < entries.length; index++) {
+        const [md5ext, hash] = entries[index];
+        const assetRecord = blobs[index];
+        if (!assetRecord || assetRecord.sha256 !== hash) {
+            return { ok: false, reason: `asset-blob:${md5ext}` };
+        }
+        const bytes = _compile_cache_js__rspack_import_11.decodeAssetBytes(assetRecord.base64);
+        if (!bytes || _sha256_js__rspack_import_9.sha256(bytes) !== hash)
+            return { ok: false, reason: `asset-blob:${md5ext}` };
+        assets.set(md5ext, bytes);
+    }
+    return { ok: true, assets };
+}
+function resultFromCachedTarget(record, assets) {
+    return {
+        kind: record.target.kind,
+        name: record.target.name,
+        target: record.targetJson,
+        assets,
+        sourceMap: record.sourceMap,
+        globals: record.globals,
+        broadcasts: record.broadcasts,
+        monitors: record.monitors,
+        warnings: record.warnings,
+        requiredExtensions: record.requiredExtensions,
+        extensionsUsed: record.extensionsUsed,
+        globalDependencies: record.globalDependencies,
+        assetDependencies: record.dependencies.assets,
+    };
+}
+async function collectFileCache(fs, options, commonHash, parseCache, access) {
+    const hits = new Set();
+    if (!access.enabled)
+        return hits;
+    const candidates = new Map();
+    const add = (path, source) => {
+        candidates.set(_paths_js__rspack_import_5.normalizePath(path), source);
+    };
+    const extension = _brand_js__rspack_import_12.sourceExtension().toLowerCase();
+    for (const file of fs.listFiles('/')) {
+        if (fs.isDirectory(file))
+            continue;
+        if (!file.toLowerCase().endsWith(extension))
+            continue;
+        add(file, fs.readText(file));
+    }
+    if (typeof options.source === 'string') {
+        const path = _project_files_js__rspack_import_0.normalizeProjectPath(options.path ?? 'input.tfx');
+        add(path, options.source);
+    }
+    if (Array.isArray(options.sources)) {
+        for (const entry of options.sources) {
+            if (typeof entry === 'string') {
+                const path = _project_files_js__rspack_import_0.normalizeProjectPath(entry);
+                add(path, fs.readText(path));
+            }
+            else {
+                const path = _project_files_js__rspack_import_0.normalizeProjectPath(entry.path ?? entry.file ?? 'input.tfx');
+                const source = entry.text ?? entry.source ?? fs.readText(path);
+                add(path, String(source));
+            }
+        }
+    }
+    const pending = [...candidates.entries()].map(async ([path, source]) => {
+        const key = fileCacheKey(commonHash, path, source);
+        const record = await access.read(key, _compile_cache_js__rspack_import_11.isCachedFileRecord);
+        return { path, source, key, record };
+    });
+    for (const { path, source, key, record } of await Promise.all(pending)) {
+        if (!record)
+            continue;
+        if (record.path !== _project_files_js__rspack_import_0.projectRelativePath(path) || record.sourceHash !== _sha256_js__rspack_import_9.sha256(source)) {
+            await access.remove(key);
+            continue;
+        }
+        parseCache.set(path, { source, ast: record.ast });
+        hits.add(path);
+    }
+    return hits;
+}
+async function writeFileCacheRecords(entries, parseCache, commonHash, access, stats, hits) {
+    if (!access.enabled)
+        return;
+    const seen = new Set();
+    const writes = [];
+    for (const entry of entries) {
+        const file = _paths_js__rspack_import_5.normalizePath(entry.file);
+        if (seen.has(file))
+            continue;
+        seen.add(file);
+        if (hits.has(file)) {
+            stats.fileHits += 1;
+            continue;
+        }
+        stats.fileMisses += 1;
+        const cached = parseCache.get(entry.file);
+        const ast = cached && cached.source === entry.source ? cached.ast : null;
+        if (!ast)
+            continue;
+        const key = fileCacheKey(commonHash, file, entry.source);
+        writes.push(access.write(key, {
+            version: 1,
+            path: _project_files_js__rspack_import_0.projectRelativePath(file),
+            sourceHash: _sha256_js__rspack_import_9.sha256(entry.source),
+            ast,
+        }));
+    }
+    await Promise.all(writes);
+}
+async function storeTargetRecord({ access, unit, result, globals, extensions, writtenAssets, }) {
+    const assetKeys = {};
+    for (const [md5ext, bytes] of result.assets) {
+        const hash = _sha256_js__rspack_import_9.sha256(bytes);
+        assetKeys[md5ext] = hash;
+        if (writtenAssets.has(hash))
+            continue;
+        writtenAssets.add(hash);
+        await access.write(`asset-${hash}`, {
+            version: 1,
+            sha256: hash,
+            base64: _compile_cache_js__rspack_import_11.encodeAssetBytes(bytes),
+        });
+    }
+    const dependencyGlobals = {};
+    for (const key of result.globalDependencies)
+        dependencyGlobals[key] = globals[key] ?? '';
+    const dependencyExtensions = {};
+    for (const id of [...new Set([...result.extensionsUsed, ...result.requiredExtensions])].sort()) {
+        dependencyExtensions[id] = extensions[id] ?? _compile_cache_js__rspack_import_11.stableHash({ missingExtension: id });
+    }
+    const record = {
+        version: 1,
+        target: { kind: unit.kind, name: unit.name },
+        targetJson: result.target,
+        sourceMap: result.sourceMap,
+        globals: result.globals,
+        broadcasts: result.broadcasts,
+        monitors: result.monitors,
+        warnings: result.warnings,
+        requiredExtensions: result.requiredExtensions,
+        extensionsUsed: result.extensionsUsed,
+        globalDependencies: result.globalDependencies,
+        assetKeys,
+        dependencies: {
+            globals: dependencyGlobals,
+            extensions: dependencyExtensions,
+            assets: result.assetDependencies,
+        },
+    };
+    await access.write(unit.cacheKey, record);
+}
 /** Compile a project file set to project JSON and asset bytes. */
 async function compileProject(files, options = {}) {
+    const timings = _timing_js__rspack_import_13.createTimingCollector(options.timings);
+    const timed = (stage, run) => {
+        const start = _timing_js__rspack_import_13.nowMs();
+        try {
+            return run();
+        }
+        finally {
+            timings?.add(stage, _timing_js__rspack_import_13.nowMs() - start);
+        }
+    };
+    const timedAsync = async (stage, run) => {
+        const start = _timing_js__rspack_import_13.nowMs();
+        try {
+            return await run();
+        }
+        finally {
+            timings?.add(stage, _timing_js__rspack_import_13.nowMs() - start);
+        }
+    };
     const { fs: baseFs } = _project_files_js__rspack_import_0.createProjectFileSet(files);
     const fs = _source_resolution_js__rspack_import_4.mountLibraries(baseFs, options.libraries);
-    const parseCache = options.parseCache ?? new Map();
+    const parseCache = options.noCache ? new Map() : (options.parseCache ?? new Map());
     const resolveOptions = { ...options, parseCache };
-    const loaded = loadProjectConfig(fs, options);
+    const loaded = timed('config', () => loadProjectConfig(fs, options));
     const configDir = loaded.path ? _paths_js__rspack_import_5.dirname(loaded.path) : '/';
-    const entries = resolveSources(fs, loaded, resolveOptions);
+    const configFingerprint = timed('config', () => configFileFingerprint(fs, loaded));
+    const vendorFingerprint = timed('config', () => vendorInputFingerprint(fs, loaded));
+    const common = commonCacheInputs(loaded, options, configFingerprint, vendorFingerprint);
+    const commonHash = timed('index', () => _compile_cache_js__rspack_import_11.stableHash(common));
+    const cacheEnabled = Boolean(options.cache) && !options.noCache && options.stableIds !== false;
+    const cacheStats = _compile_cache_js__rspack_import_11.createCompileCacheStats(cacheEnabled);
+    const access = new _compile_cache_js__rspack_import_11.CacheAccess(cacheEnabled ? options.cache : null, cacheStats);
+    const fileHits = await timedAsync('file-cache', () => collectFileCache(fs, options, commonHash, parseCache, access));
+    const entries = timed('sources', () => resolveSources(fs, loaded, resolveOptions));
+    await timedAsync('file-cache-write', () => writeFileCacheRecords(entries, parseCache, commonHash, access, cacheStats, fileHits));
     const fetchImpl = options.fetch ?? options.fetchImpl;
-    const extensionResult = await _project_catalog_js__rspack_import_9.loadProjectCatalog({
+    const extensionResult = await timedAsync('extensions', () => _project_catalog_js__rspack_import_14.loadProjectCatalog({
         fs,
         configDir,
         loaded,
         security: loaded.security,
         trustedExtensions: options.trustedExtensions ?? [],
         fetchImpl,
-    });
-    const { ast } = compileEntries(fs, loaded, entries, parseCache);
-    const compiler = compilerFor(fs, loaded, entries, options, extensionResult);
-    const { project, assets, sourceMap } = compiler.compile(ast);
+    }));
+    const { ast } = timed('merge', () => compileEntries(fs, loaded, entries, parseCache));
+    // Vendor bytes are a file-cache key input. Target records instead depend on
+    // the extensions they use, so an extension edit does not rebuild unrelated targets.
+    const targetCommonHash = cacheEnabled
+        ? timed('index', () => _compile_cache_js__rspack_import_11.stableHash({ ...common, vendorInputHash: undefined }))
+        : '';
+    const mergedCatalog = timed('index', () => ({ ...extensionResult.catalog, ...(options.catalog ?? {}) }));
+    const units = timed('index', () => targetUnits(ast, targetCommonHash, cacheEnabled));
+    const cachedTargets = cacheEnabled
+        ? await timedAsync('cache-lookup', () => Promise.all(units.map((unit) => access.read(unit.cacheKey, _compile_cache_js__rspack_import_11.isCachedTargetRecord))))
+        : [];
+    const extensionMap = extensionFingerprints(extensionResult);
+    const broadcastSeed = {};
+    const globalsByKey = {};
+    const results = [];
+    const writtenAssets = new Set();
+    let stageResult = null;
+    const recordTiming = timings
+        ? (stage, durationMs, target) => timings.add(stage, durationMs, target)
+        : undefined;
+    for (let unitIndex = 0; unitIndex < units.length; unitIndex++) {
+        const unit = units[unitIndex];
+        let result = null;
+        let missReason = null;
+        if (cacheEnabled) {
+            const record = cachedTargets[unitIndex];
+            if (record) {
+                const validated = await timedAsync('cache-validate', () => validateCachedTarget({
+                    record,
+                    unit,
+                    globals: globalsByKey,
+                    extensions: extensionMap,
+                    access,
+                    fs,
+                    configDir,
+                }));
+                if (validated.ok) {
+                    result = resultFromCachedTarget(record, validated.assets);
+                    cacheStats.targetHits += 1;
+                    cacheStats.reusedTargets.push(unit.label);
+                }
+                else {
+                    missReason = validated.reason;
+                    await access.remove(unit.cacheKey);
+                }
+            }
+            else {
+                missReason = 'missing';
+            }
+        }
+        if (!result) {
+            if (cacheEnabled) {
+                cacheStats.targetMisses += 1;
+                cacheStats.recompiledTargets.push(unit.label);
+                cacheStats.recompileReasons[unit.label] = missReason ?? 'missing';
+            }
+            const compiler = compilerFor(fs, loaded, entries, options, extensionResult, {
+                seedBroadcasts: broadcastSeed,
+                recordTiming,
+                catalogOverride: mergedCatalog,
+            });
+            if (unit.kind === 'stage') {
+                result = compiler.compileTarget(ast, unit.spec);
+            }
+            else {
+                if (!stageResult)
+                    throw new Error('Internal error: stage target did not compile before sprites');
+                result = compiler.compileTarget(ast, unit.spec, stageResult.globals);
+            }
+            if (cacheEnabled) {
+                const compiled = result;
+                await timedAsync('cache-write', () => storeTargetRecord({
+                    access,
+                    unit,
+                    result: compiled,
+                    globals: globalsByKey,
+                    extensions: extensionMap,
+                    writtenAssets,
+                }));
+            }
+        }
+        for (const broadcast of result.broadcasts) {
+            if (!Object.hasOwn(broadcastSeed, broadcast.name))
+                broadcastSeed[broadcast.name] = broadcast.id;
+        }
+        if (unit.kind === 'stage') {
+            stageResult = result;
+            Object.assign(globalsByKey, globalInterfaceMap(result.globals));
+        }
+        results.push(result);
+    }
+    await access.flush();
+    const assembler = compilerFor(fs, loaded, entries, options, extensionResult, { catalogOverride: mergedCatalog });
+    const assembled = timed('assemble', () => assembler.assembleCompiledProject(results));
+    const warnings = results.flatMap((result) => result.warnings);
     const diagnostics = [];
-    for (const warning of compiler.warnings ?? [])
+    for (const warning of warnings)
         diagnostics.push({
             severity: 'warning',
             code: 'FX000',
@@ -15274,9 +16917,13 @@ async function compileProject(files, options = {}) {
             code: 'FX708',
             message: String(warning),
         });
+    if (options.cacheUsage) {
+        for (const key of access.usedKeys)
+            options.cacheUsage.add(key);
+    }
     return {
-        project,
-        assets,
+        project: assembled.project,
+        assets: assembled.assets,
         sources: entries.map((entry) => ({
             path: _project_files_js__rspack_import_0.projectRelativePath(entry.file),
             text: entry.source,
@@ -15284,24 +16931,50 @@ async function compileProject(files, options = {}) {
         files: entries.map((entry) => _project_files_js__rspack_import_0.projectRelativePath(entry.file)),
         extensions: publicExtensionMetadata(extensionResult),
         extensionUrls: { ...extensionResult.extensionUrls },
-        warnings: [...(compiler.warnings ?? []), ...(extensionResult.warnings ?? [])],
+        warnings: [...warnings, ...(extensionResult.warnings ?? [])],
         diagnostics,
         config: loaded.project,
         fx: loaded.fx,
         security: loaded.security,
         ast,
-        sourceMap,
+        sourceMap: assembled.sourceMap,
+        ...(timings ? { timings: timings.report() } : {}),
+        ...(options.cache || options.noCache ? { cache: cacheStats } : {}),
     };
 }
 /** Compile a project and pack its archive. */
 async function buildProject(files, options = {}) {
-    const result = await compileProject(files, options);
-    const archive = await _archive_js__rspack_import_10.packProject(result.project, result.assets);
-    const manifest = await _manifest_js__rspack_import_11.createBuildManifest(archive, {
+    const cacheUsage = options.cacheUsage ?? new Set();
+    const result = await compileProject(files, { ...options, cacheUsage });
+    const packStart = _timing_js__rspack_import_13.nowMs();
+    const archive = await _archive_js__rspack_import_15.packProject(result.project, result.assets);
+    const packMs = _timing_js__rspack_import_13.nowMs() - packStart;
+    const manifestStart = _timing_js__rspack_import_13.nowMs();
+    const manifest = await _manifest_js__rspack_import_16.createBuildManifest(archive, {
         project: result.project,
         sources: result.sources,
         stableIds: options.stableIds !== false,
     });
+    const manifestMs = _timing_js__rspack_import_13.nowMs() - manifestStart;
+    if (result.timings) {
+        const stages = {
+            ...result.timings.stages,
+            pack: Math.round(packMs * 1000) / 1000,
+            manifest: Math.round(manifestMs * 1000) / 1000,
+        };
+        const totalMs = Math.round(Object.values(stages).reduce((sum, value) => sum + value, 0) * 1000) / 1000;
+        result.timings = { ...result.timings, stages, totalMs };
+    }
+    const cache = options.cache && !options.noCache && options.stableIds !== false ? options.cache : null;
+    if (cache?.prune) {
+        try {
+            await cache.prune(cacheUsage);
+        }
+        catch {
+            if (result.cache)
+                result.cache.cacheErrors += 1;
+        }
+    }
     return { ...result, archive, sb3: archive, manifest };
 }
 /** Check a project and return diagnostics. This function never throws for project errors. */
@@ -15345,12 +17018,14 @@ async function checkProject(files, options = {}) {
         return {
             ok: false,
             diagnostics: [
-                {
+                toDiagnostic({
                     severity: 'error',
-                    code: 'FX000',
+                    code: error?.code ?? 'FX000',
                     message: error?.message ?? String(error),
-                    file: _brand_js__rspack_import_12.configFilename(),
-                },
+                    file: error?.file ?? _brand_js__rspack_import_12.configFilename(),
+                    line: error?.line,
+                    column: error?.column,
+                }),
             ],
             warnings,
             config: _config_js__rspack_import_1.DEFAULT_PROJECT,
@@ -15385,7 +17060,7 @@ async function checkProject(files, options = {}) {
     }
     let extensionResult = null;
     try {
-        extensionResult = await _project_catalog_js__rspack_import_9.loadProjectCatalog({
+        extensionResult = await _project_catalog_js__rspack_import_14.loadProjectCatalog({
             fs,
             configDir,
             loaded,
@@ -15405,7 +17080,7 @@ async function checkProject(files, options = {}) {
     }
     if (entries.length > 0) {
         try {
-            const lint = _linter_js__rspack_import_13.lintSources({
+            const lint = _linter_js__rspack_import_17.lintSources({
                 fs,
                 sources: entries,
                 config: loaded,
@@ -15446,9 +17121,9 @@ async function checkProject(files, options = {}) {
     let tests = [];
     let runs = [];
     try {
-        tests = _test_discover_js__rspack_import_14.discoverTests(fs, { dir: '/', pattern: testPattern }).map((entry) => _project_files_js__rspack_import_0.projectRelativePath(entry.file));
+        tests = _test_discover_js__rspack_import_18.discoverTests(fs, { dir: '/', pattern: testPattern }).map((entry) => _project_files_js__rspack_import_0.projectRelativePath(entry.file));
         if (tests.length) {
-            const parsed = _test_parse_js__rspack_import_15.parseTests(tests.map((path) => ({
+            const parsed = _test_parse_js__rspack_import_19.parseTests(tests.map((path) => ({
                 file: path,
                 source: fs.readText(`/${path}`),
             })));
@@ -15467,9 +17142,9 @@ async function checkProject(files, options = {}) {
         }));
     }
     try {
-        runs = _run_discover_js__rspack_import_16.discoverRuns(fs, { dir: '/', pattern: runPattern }).map((entry) => _project_files_js__rspack_import_0.projectRelativePath(entry.file));
+        runs = _run_discover_js__rspack_import_20.discoverRuns(fs, { dir: '/', pattern: runPattern }).map((entry) => _project_files_js__rspack_import_0.projectRelativePath(entry.file));
         if (runs.length) {
-            _run_parse_js__rspack_import_17.parseRuns(runs.map((path) => ({
+            _run_parse_js__rspack_import_21.parseRuns(runs.map((path) => ({
                 file: path,
                 source: fs.readText(`/${path}`),
             })));
@@ -15532,7 +17207,7 @@ function lintSource(source, options = {}) {
     const text = typeof source === 'string' ? source : String(source?.text ?? source?.source ?? '');
     const file = String((typeof source === 'object' ? (source?.path ?? source?.file) : null) ?? options.path ?? options.file ?? 'input.tfx');
     const lintConfig = options.lintConfig ?? options.config?.fx?.lint;
-    const report = _lint_analyze_js__rspack_import_18.lintSources({
+    const report = _lint_analyze_js__rspack_import_22.lintSources({
         sources: [{ file, source: text }],
         config: options.config ?? null,
         extensionCatalog: options.extensionCatalog ?? {},
@@ -15557,31 +17232,31 @@ function fixSource(source, options = {}) {
     const text = typeof source === 'string' ? source : source.text;
     const file = typeof source === 'string' ? (options.path ?? 'input.tfx') : (source.path ?? 'input.tfx');
     const diagnostics = lintSource({ text, path: file }, options);
-    const fixed = _lint_analyze_js__rspack_import_18.applyFixes([{ file, source: text }], diagnostics);
+    const fixed = _lint_analyze_js__rspack_import_22.applyFixes([{ file, source: text }], diagnostics);
     return fixed.sources.get(file) ?? text;
 }
 /** Decompile project JSON to Fx source. */
 function decompileProject(project, options = {}) {
-    return _decompiler_js__rspack_import_19.decompileProject(project, options);
+    return _decompiler_js__rspack_import_23.decompileProject(project, options);
 }
 /** Unpack an archive and decompile its project JSON. */
 async function decompileProjectFiles(bytes, options = {}) {
-    const files = await _archive_js__rspack_import_10.unpackProject(bytes);
+    const files = await _archive_js__rspack_import_15.unpackProject(bytes);
     const json = files.get('project.json');
     if (!json)
         throw new Error('Not a Scratch project: missing project.json');
-    const project = _extended_json_js__rspack_import_20.parseExtendedJson(new TextDecoder().decode(json));
+    const project = _extended_json_js__rspack_import_24.parseExtendedJson(new TextDecoder().decode(json));
     let catalog = options.catalog ? { ...options.catalog } : {};
     const fetchImpl = options.fetch ?? options.fetchImpl ?? (options.security?.network ? globalThis.fetch : undefined);
     if (!options.catalog && project.extensionURLs) {
         for (const [id, uri] of Object.entries(project.extensionURLs)) {
             let source = null;
             if (/^data:/i.test(uri)) {
-                source = _extensions_js__rspack_import_21.readExtensionDataUri(uri);
+                source = _extensions_js__rspack_import_25.readExtensionDataUri(uri);
             }
             else if (/^https?:/i.test(uri) && fetchImpl) {
                 try {
-                    const url = _extension_urls_js__rspack_import_22.rewriteExtensionUrl(uri).url;
+                    const url = _extension_urls_js__rspack_import_26.rewriteExtensionUrl(uri).url;
                     const response = await fetchImpl(url);
                     if (response?.ok)
                         source = await response.text();
@@ -15593,7 +17268,7 @@ async function decompileProjectFiles(bytes, options = {}) {
             if (source == null)
                 continue;
             try {
-                const inspected = await _extensions_js__rspack_import_21.inspectExtension({ text: source }, { path: `${id}.js` });
+                const inspected = await _extensions_js__rspack_import_25.inspectExtension({ text: source }, { path: `${id}.js` });
                 catalog = { ...catalog, ...inspected.catalog };
             }
             catch {
@@ -15601,7 +17276,7 @@ async function decompileProjectFiles(bytes, options = {}) {
             }
         }
     }
-    return _decompiler_js__rspack_import_19.decompileProject(project, {
+    return _decompiler_js__rspack_import_23.decompileProject(project, {
         ...options,
         catalog: Object.keys(catalog).length ? catalog : options.catalog,
     });
@@ -15619,7 +17294,7 @@ async function buildFromVirtualFs({ fs, loaded, options = {}, extensionResult, t
     };
     const configDir = loaded.path ? _paths_js__rspack_import_5.dirname(loaded.path) : '/';
     const resolvedExtensions = extensionResult ??
-        (await _project_catalog_js__rspack_import_9.loadProjectCatalog({
+        (await _project_catalog_js__rspack_import_14.loadProjectCatalog({
             fs,
             configDir,
             loaded,
@@ -15633,7 +17308,7 @@ async function buildFromVirtualFs({ fs, loaded, options = {}, extensionResult, t
     const { ast } = compileEntries(fs, loaded, entries, parseCache);
     const compiler = compilerFor(fs, loaded, entries, mergedOptions, resolvedExtensions);
     const { project, assets, sourceMap } = compiler.compile(ast);
-    const sb3 = await _archive_js__rspack_import_10.packProject(project, assets);
+    const sb3 = await _archive_js__rspack_import_15.packProject(project, assets);
     return {
         project,
         assets,
@@ -15651,7 +17326,7 @@ async function prepareExecution(files, options = {}) {
     const fs = _source_resolution_js__rspack_import_4.mountLibraries(baseFs, options.libraries);
     const loaded = loadProjectConfig(fs, options);
     const configDir = loaded.path ? _paths_js__rspack_import_5.dirname(loaded.path) : '/';
-    const extensionState = await _project_catalog_js__rspack_import_9.loadProjectCatalog({
+    const extensionState = await _project_catalog_js__rspack_import_14.loadProjectCatalog({
         fs,
         configDir,
         loaded,
@@ -18002,18 +19677,42 @@ async function loadProject(sb3, options = {}) {
 //# sourceMappingURL=types.js.map
 
 },
+"./dist/runtime/web/protocol.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
+__webpack_require__.r(__webpack_exports__);
+__webpack_require__.d(__webpack_exports__, {
+  WEB_WORKER_FEATURES: () => (WEB_WORKER_FEATURES),
+  WEB_WORKER_PROTOCOL: () => (WEB_WORKER_PROTOCOL)
+});
+/**
+ * Page <-> worker message protocol for the browser runtime.
+ *
+ * Both sides import these values so the page can reject an older worker
+ * before it runs a request that the worker cannot honor.
+ */
+const WEB_WORKER_PROTOCOL = 2;
+const WEB_WORKER_FEATURES = {
+    exactTestSelection: true,
+    vmBundleUrl: true,
+};
+//# sourceMappingURL=protocol.js.map
+
+},
 "./dist/runtime/web/worker.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
 __webpack_require__.r(__webpack_exports__);
-/* import */ var _base64_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/base64.js");
-/* import */ var _project_files_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/project-files.js");
-/* import */ var _test_runner_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/test/runner.js");
-/* import */ var _run_runner_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/run/runner.js");
-/* import */ var _run_endpoints_client_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/run/endpoints/client.js");
+/* import */ var _base64_js__rspack_import_5 = /*#__PURE__*/ __webpack_require__("./dist/base64.js");
+/* import */ var _project_files_js__rspack_import_4 = /*#__PURE__*/ __webpack_require__("./dist/project-files.js");
+/* import */ var _product_js__rspack_import_3 = /*#__PURE__*/ __webpack_require__("./dist/product.js");
+/* import */ var _test_runner_js__rspack_import_8 = /*#__PURE__*/ __webpack_require__("./dist/test/runner.js");
+/* import */ var _run_runner_js__rspack_import_7 = /*#__PURE__*/ __webpack_require__("./dist/run/runner.js");
+/* import */ var _run_endpoints_client_js__rspack_import_6 = /*#__PURE__*/ __webpack_require__("./dist/run/endpoints/client.js");
 /* import */ var _vm_js__rspack_import_0 = /*#__PURE__*/ __webpack_require__("./dist/vm.js");
 /* import */ var _types_js__rspack_import_1 = /*#__PURE__*/ __webpack_require__("./dist/runtime/types.js");
+/* import */ var _protocol_js__rspack_import_2 = /*#__PURE__*/ __webpack_require__("./dist/runtime/web/protocol.js");
 /**
  * Browser VM worker entry. Runs tests or a project inside a dedicated Worker.
  */
+
+
 
 
 
@@ -18030,7 +19729,29 @@ async function install() {
 let ready = null;
 scope.addEventListener('message', (event) => {
     const request = event.data;
-    if (!request || request.type !== 'fx-execute')
+    if (!request)
+        return;
+    if (request.type === 'fx-hello') {
+        if (request.protocol !== _protocol_js__rspack_import_2.WEB_WORKER_PROTOCOL) {
+            scope.postMessage({
+                type: 'fx-error',
+                id: request.id,
+                error: {
+                    name: 'Error',
+                    message: `Unsupported worker protocol ${request.protocol ?? 'none'}; this worker supports ${_protocol_js__rspack_import_2.WEB_WORKER_PROTOCOL}`,
+                },
+            });
+            return;
+        }
+        scope.postMessage({
+            type: 'fx-ready',
+            id: request.id,
+            protocol: _protocol_js__rspack_import_2.WEB_WORKER_PROTOCOL,
+            features: _protocol_js__rspack_import_2.WEB_WORKER_FEATURES,
+        });
+        return;
+    }
+    if (request.type !== 'fx-execute')
         return;
     void handle(request);
 });
@@ -18038,17 +19759,36 @@ async function handle(request) {
     const { id, mode, files } = request;
     const post = (message) => scope.postMessage({ ...message, id });
     try {
-        ready ??= install();
-        await ready;
-        const { fs: projectFs } = _project_files_js__rspack_import_2.createProjectFileSet((files ?? []).map((file) => ({
+        const options = request.options ?? {};
+        const exactSelectionRequested = Array.isArray(options.testSelection) && options.testSelection.length > 0;
+        const vmBundleRequested = request.vmBundleUrl != null;
+        if (request.protocol != null && request.protocol !== _protocol_js__rspack_import_2.WEB_WORKER_PROTOCOL) {
+            throw new Error(`Unsupported worker protocol ${request.protocol}; this worker supports ${_protocol_js__rspack_import_2.WEB_WORKER_PROTOCOL}`);
+        }
+        if (request.protocol !== _protocol_js__rspack_import_2.WEB_WORKER_PROTOCOL) {
+            if (exactSelectionRequested)
+                throw new Error('Exact test selection needs a newer worker protocol; update the worker script');
+            if (vmBundleRequested)
+                throw new Error('vmBundleUrl needs a newer worker protocol; update the worker script');
+        }
+        if (request.product != null)
+            _product_js__rspack_import_3.setProduct(request.product);
+        if (request.vmBundleUrl != null) {
+            await _vm_js__rspack_import_0.installVendoredVm({ url: request.vmBundleUrl });
+        }
+        else {
+            ready ??= install();
+            await ready;
+        }
+        const { fs: projectFs } = _project_files_js__rspack_import_4.createProjectFileSet((files ?? []).map((file) => ({
             path: file.path,
-            bytes: _base64_js__rspack_import_3.decodeBase64(file.bytes),
+            bytes: _base64_js__rspack_import_5.decodeBase64(file.bytes),
         })));
         const onEvent = (event) => post({ type: 'fx-event', event });
         let endpointClient = null;
         const port = request.port ?? null;
         if (request.endpoint && port) {
-            endpointClient = new _run_endpoints_client_js__rspack_import_4.EndpointClient({
+            endpointClient = new _run_endpoints_client_js__rspack_import_6.EndpointClient({
                 sessionId: String(request.endpoint.sessionId),
                 policy: request.endpoint.policy,
                 transport: (message) => port.postMessage(message),
@@ -18081,8 +19821,8 @@ async function handle(request) {
             return text;
         };
         if (mode === 'run') {
-            const result = await _run_runner_js__rspack_import_5.runRuns({
-                ...(request.options ?? {}),
+            const result = await _run_runner_js__rspack_import_7.runRuns({
+                ...options,
                 fs: projectFs,
                 loaded: request.loaded,
                 extensionState: request.extensionState,
@@ -18100,8 +19840,8 @@ async function handle(request) {
             post({ type: 'fx-result', result });
         }
         else {
-            const result = await _test_runner_js__rspack_import_6.runTests({
-                ...(request.options ?? {}),
+            const result = await _test_runner_js__rspack_import_8.runTests({
+                ...options,
                 fs: projectFs,
                 loaded: request.loaded,
                 extensionState: request.extensionState,
@@ -18961,7 +20701,7 @@ __webpack_require__.d(__webpack_exports__, {
  */
 
 
-const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl']);
+const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl', 'FakeDecl']);
 /**
  * @param {string} source
  * @param {string} file
@@ -18975,7 +20715,7 @@ function parseTestFile(source, file = '<test>') {
         throw new _errors_js__rspack_import_1.ParseError(`Test files cannot declare sprites (found ${JSON.stringify(ast.sprites[0].name)})`, locationOf(ast.sprites[0]));
     for (const item of ast.topItems) {
         if (!ALLOWED_TOP_LEVEL.has(item.type))
-            throw new _errors_js__rspack_import_1.ParseError('Test files may only declare tests, shared variables and shared functions', locationOf(item));
+            throw new _errors_js__rspack_import_1.ParseError('Test files may only declare tests, shared variables, shared functions and fakes', locationOf(item));
     }
     return { file, tests: ast.tests, helpers: ast.topItems };
 }
@@ -19103,6 +20843,7 @@ function isTestPath(file, root, pattern = DEFAULT_TEST_PATTERN) {
 "./dist/test/runner.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
 __webpack_require__.r(__webpack_exports__);
 __webpack_require__.d(__webpack_exports__, {
+  GENERATOR_VERSION: () => (GENERATOR_VERSION),
   TEST_EXIT: () => (TEST_EXIT),
   TestError: () => (TestError),
   formatFailure: () => (formatFailure),
@@ -19182,6 +20923,26 @@ class ReturnSignal {
     constructor(value) {
         this.value = value;
     }
+}
+/** Generator algorithm version; replay depends on this exact sequence. */
+const GENERATOR_VERSION = 'mulberry32-v1';
+const GENERATED_LIMIT = 20;
+const DEFAULT_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+/** Copy generated and recorded values so later mutation cannot change reports. */
+function cloneValue(value) {
+    if (Array.isArray(value))
+        return value.map(cloneValue);
+    if (value && typeof value === 'object') {
+        const copy = {};
+        for (const [key, item] of Object.entries(value))
+            copy[key] = cloneValue(item);
+        return copy;
+    }
+    return value;
+}
+/** Whether a value behaves like a missing default for `??`. */
+function isMissingValue(value) {
+    return value === null || value === undefined || value === '';
 }
 /**
  * Deterministic pseudo-random source for a run.
@@ -19336,6 +21097,13 @@ function createScope({ vm, config, seed, capture, deadline, warnings, catalog, s
         progress: { ticks: 0 },
         vars: new Map(),
         functions: new Map(),
+        helperNames: new Set(),
+        fakes: new Map(),
+        wrappedPrimitives: new Map(),
+        compiledFakeHookInstalled: false,
+        originalPushThread: null,
+        generatorRandom: mulberry32(((seed | 0) ^ 0x9e3779b9) | 0),
+        generated: { version: GENERATOR_VERSION, count: 0, last: [] },
         broadcasts: new Set(),
         prompts: [],
         explicitFailure: null,
@@ -19388,6 +21156,905 @@ function childScope(scope) {
     // new cells, while assignments to existing test variables reach the caller.
     return { ...scope, vars: new Map(scope.vars) };
 }
+const TEST_ACTION_NAMES = new Set([
+    'reset',
+    'start',
+    'step',
+    'broadcast',
+    'broadcastAndWait',
+    'click',
+    'keyDown',
+    'keyUp',
+]);
+/** Whether an AST tree contains a test-only fake declaration. */
+function hasFakeDecl(value, seen = new Set()) {
+    if (!value || typeof value !== 'object' || seen.has(value))
+        return false;
+    seen.add(value);
+    if (Array.isArray(value))
+        return value.some((item) => hasFakeDecl(item, seen));
+    if (value.type === 'FakeDecl')
+        return true;
+    return Object.values(value).some((item) => hasFakeDecl(item, seen));
+}
+/** Canonical target name used by fake matching and state queries. */
+function fakeTargetName(target) {
+    if (!target)
+        return '';
+    if (target.isStage)
+        return 'Stage';
+    return String(target.getName?.() ?? target.name ?? '');
+}
+/** Match a target-specific fake by target id, falling back to its name. */
+function targetMatchesFake(fake, target) {
+    if (!target)
+        return false;
+    if (fake.targetId != null && target.id === fake.targetId)
+        return true;
+    return fake.targetName != null && fakeTargetName(target) === fake.targetName;
+}
+/** Parameter counts declared by a project procedure with this name. */
+function procedureArities(target, name) {
+    const arities = new Set();
+    const blocks = target?.blocks?._blocks ?? {};
+    for (const block of Object.values(blocks)) {
+        if (block.opcode !== 'procedures_definition' && block.opcode !== 'procedures_definition_return')
+            continue;
+        const protoId = inputBlockId(block.inputs?.custom_block);
+        const proto = typeof protoId === 'string' ? blocks[protoId] : null;
+        const mutation = proto?.mutation;
+        if (!mutation)
+            continue;
+        const proccode = String(mutation.proccode ?? '');
+        if (proccode !== name && !proccode.startsWith(`${name} `))
+            continue;
+        try {
+            const ids = JSON.parse(mutation.argumentids ?? '[]');
+            arities.add(Array.isArray(ids) ? ids.length : 0);
+        }
+        catch {
+            arities.add(0);
+        }
+    }
+    return [...arities];
+}
+/** Locate a fake by declared or canonical name. */
+function findFakeByName(scope, rawName) {
+    const name = String(rawName);
+    const fakes = [...scope.fakes.values()];
+    const exact = fakes.find((fake) => fake.declaredName === name || fake.canonicalName === name);
+    if (exact)
+        return exact;
+    const bare = fakes.filter((fake) => fake.procName === name || fake.blockName === name);
+    if (bare.length === 1)
+        return bare[0];
+    if (bare.length > 1) {
+        throw new TestError(`Fake name ${JSON.stringify(name)} is ambiguous; use the qualified name`, {
+            diagnostics: [{ file: null, line: null, column: null }],
+        });
+    }
+    const available = fakes.map((fake) => fake.declaredName);
+    throw new TestError(`No fake named ${JSON.stringify(name)}` + (available.length ? `. Declared fakes: ${available.join(', ')}` : ''), { diagnostics: [{ file: null, line: null, column: null }] });
+}
+/** Append one recorded fake call, copying values for reporting. */
+function recordFakeCall(fake, values) {
+    fake.calls.push(values.map(cloneValue));
+}
+/** Evaluate the synchronous expression allowed in a fake `returns`. */
+function evaluateFakeExprSync(node, scope) {
+    if (!node)
+        return 0;
+    switch (node.type) {
+        case 'Number':
+        case 'String':
+        case 'Boolean':
+            return node.value;
+        case 'Null':
+            return null;
+        case 'ArrayLiteral':
+            return (node.items ?? []).map((item) => evaluateFakeExprSync(item, scope));
+        case 'Identifier': {
+            if (scope.vars.has(node.name))
+                return scope.vars.get(node.name).value;
+            throw new TestError(`Unknown name ${JSON.stringify(node.name)} in fake return expression`, {
+                diagnostics: [locOf(node)],
+            });
+        }
+        case 'Member': {
+            const object = evaluateFakeExprSync(node.object, scope);
+            if (object == null || !(node.property in Object(object)))
+                throw new TestError(`Value has no property ${JSON.stringify(node.property)}`, { diagnostics: [locOf(node)] });
+            return object[node.property];
+        }
+        case 'Index': {
+            const object = evaluateFakeExprSync(node.object, scope);
+            const index = evaluateFakeExprSync(node.index, scope);
+            if (object == null || !(index in Object(object)))
+                throw new TestError(`Value has no index ${formatValue(index)}`, { diagnostics: [locOf(node)] });
+            return object[index];
+        }
+        case 'Unary': {
+            const value = evaluateFakeExprSync(node.operand, scope);
+            return node.op === 'not' ? !truthy(value) : -Number(value);
+        }
+        case 'Binary': {
+            if (node.op === 'and')
+                return truthy(evaluateFakeExprSync(node.left, scope)) && truthy(evaluateFakeExprSync(node.right, scope));
+            if (node.op === 'or')
+                return truthy(evaluateFakeExprSync(node.left, scope)) || truthy(evaluateFakeExprSync(node.right, scope));
+            const left = evaluateFakeExprSync(node.left, scope);
+            const right = evaluateFakeExprSync(node.right, scope);
+            if (node.op === '??')
+                return isMissingValue(left) ? right : left;
+            switch (node.op) {
+                case '==':
+                case '!=':
+                case '<':
+                case '<=':
+                case '>':
+                case '>=':
+                    return compareOperands(node.op, left, right);
+                case '+':
+                    return isNumeric(left) && isNumeric(right) ? Number(left) + Number(right) : String(left) + String(right);
+                case '-':
+                    return Number(left) - Number(right);
+                case '*':
+                    return Number(left) * Number(right);
+                case '/':
+                    return Number(right) === 0 ? Infinity : Number(left) / Number(right);
+                case '%': {
+                    const divisor = Number(right);
+                    if (divisor === 0)
+                        return NaN;
+                    const result = Number(left) % divisor;
+                    return result / divisor < 0 ? result + divisor : result;
+                }
+                default:
+                    throw new TestError(`Unsupported operator ${node.op} in fake return expression`, {
+                        diagnostics: [locOf(node)],
+                    });
+            }
+        }
+        case 'Call':
+            throw new TestError(`fake return expression cannot call ${JSON.stringify(node.name)}`, {
+                diagnostics: [locOf(node)],
+            });
+        default:
+            throw new TestError(`Unsupported expression ${node.type} in fake return expression`, {
+                diagnostics: [locOf(node)],
+            });
+    }
+}
+/** Bind fake parameters and evaluate its return expression. */
+function evaluateFakeResult(fake, values, scope) {
+    recordFakeCall(fake, values);
+    if (!fake.returns)
+        return 0;
+    const local = childScope(scope);
+    fake.params.forEach((param, index) => {
+        local.vars.set(param, { value: values[index] ?? 0 });
+    });
+    return evaluateFakeExprSync(fake.returns, local);
+}
+/** Evaluate arguments of a test fake call, then record and return its result. */
+async function callFakeExpression(node, fake, scope) {
+    const values = [];
+    for (const arg of node.args ?? [])
+        values.push(await evaluate(arg, scope));
+    return evaluateFakeResult(fake, values, scope);
+}
+/** Find a matching fake for a test-language call of the given kind. */
+function findTestFakeForCall(node, scope, kind) {
+    const segments = node.segments ?? String(node.name).split('.');
+    const matches = [];
+    let arityError = null;
+    for (const fake of scope.fakes.values()) {
+        if (fake.kind !== kind)
+            continue;
+        if (kind === 'procedure') {
+            let target = null;
+            let callName;
+            if (segments.length === 1) {
+                callName = segments[0];
+            }
+            else {
+                target = findCallTarget(scope.vm, segments[0]);
+                if (!target)
+                    continue;
+                callName = segments.slice(1).join('.');
+            }
+            if (fake.procName !== callName)
+                continue;
+            if (target && !targetMatchesFake(fake, target))
+                continue;
+            if (node.body || node.else)
+                throw new TestError(`Faked block ${JSON.stringify(node.name)} cannot take a body or else branch`, {
+                    diagnostics: [locOf(node)],
+                });
+            if ((node.args?.length ?? 0) !== fake.params.length) {
+                arityError ??= new TestError(`Fake ${JSON.stringify(fake.declaredName)} expects ${fake.params.length} argument(s), got ${node.args?.length ?? 0}`, { diagnostics: [locOf(node)] });
+                continue;
+            }
+            matches.push(fake);
+        }
+        else {
+            let blockName;
+            let callTarget = null;
+            if (segments.length === 2) {
+                blockName = node.name;
+            }
+            else if (segments.length === 3) {
+                blockName = `${segments[1]}.${segments[2]}`;
+                callTarget = findCallTarget(scope.vm, segments[0]);
+                if (!callTarget)
+                    continue;
+            }
+            else {
+                continue;
+            }
+            if (fake.blockName !== blockName)
+                continue;
+            if (fake.targetId != null && (!callTarget || !targetMatchesFake(fake, callTarget)))
+                continue;
+            if ((node.args?.length ?? 0) !== fake.params.length) {
+                arityError ??= new TestError(`Fake ${JSON.stringify(fake.declaredName)} expects ${fake.params.length} argument(s), got ${node.args?.length ?? 0}`, { diagnostics: [locOf(node)] });
+                continue;
+            }
+            if (node.body || node.else)
+                throw new TestError(`Faked block ${JSON.stringify(node.name)} cannot take a body or else branch`, {
+                    diagnostics: [locOf(node)],
+                });
+            matches.push(fake);
+        }
+    }
+    if (matches.length > 1) {
+        const specific = matches.filter((fake) => fake.targetId != null);
+        if (kind === 'catalog' && specific.length === 1)
+            return specific[0];
+        throw new TestError(`More than one fake matches ${JSON.stringify(node.name)}; qualify the call with a sprite name`, {
+            diagnostics: [locOf(node)],
+        });
+    }
+    if (matches.length === 1)
+        return matches[0];
+    if (arityError)
+        throw arityError;
+    return null;
+}
+/** Declare a fake in the current test scope. */
+function registerFake(node, scope) {
+    const name = String(node.name);
+    const segments = node.segments ?? name.split('.');
+    const params = (node.params ?? []).map(String);
+    const returns = node.returns ?? null;
+    if (segments[0] === 'state' || segments[0] === 'generate')
+        throw new TestError(`Cannot fake test-only helper ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+    if (scope.functions.has(name) ||
+        scope.helperNames?.has(name) ||
+        (segments.length === 1 && TEST_ACTION_NAMES.has(name)))
+        throw new TestError(`Cannot fake test helper or action ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+    let project = null;
+    let arityProblem = [];
+    if (segments.length >= 2) {
+        const target = findCallTarget(scope.vm, segments[0]);
+        if (target) {
+            const procName = segments.slice(1).join('.');
+            const procedure = findProcedure(target, procName, params.length);
+            if (procedure)
+                project = { target, procName, procedure };
+            else
+                arityProblem = procedureArities(target, procName);
+        }
+    }
+    else {
+        const found = [];
+        for (const target of procedureTargets(scope.vm)) {
+            const procedure = findProcedure(target, name, params.length);
+            if (procedure)
+                found.push({ target, procName: name, procedure });
+            else {
+                const arities = procedureArities(target, name);
+                if (arities.length)
+                    arityProblem = arities;
+            }
+        }
+        if (found.length > 1) {
+            const owners = found.map(({ target }) => fakeTargetName(target));
+            throw new TestError(`Fake ${JSON.stringify(name)} matches more than one target (${owners.join(', ')}); qualify it with the sprite name`, { diagnostics: [locOf(node)] });
+        }
+        if (found.length === 1)
+            project = found[0];
+    }
+    if (!project && arityProblem.length) {
+        throw new TestError(`Fake ${JSON.stringify(name)} declares ${params.length} parameter(s) but the project block expects ${arityProblem.join(' or ')}`, { diagnostics: [locOf(node)] });
+    }
+    let fake;
+    let key;
+    if (project) {
+        const targetName = fakeTargetName(project.target);
+        fake = {
+            kind: 'procedure',
+            node,
+            declaredName: name,
+            canonicalName: `${targetName}.${project.procName}`,
+            procName: project.procName,
+            target: project.target,
+            targetId: project.target.id,
+            targetName,
+            params,
+            returns,
+            calls: [],
+        };
+        key = `procedure|${project.target.id}|${project.procName}`;
+    }
+    else {
+        let blockName;
+        let target = null;
+        if (segments.length === 2) {
+            blockName = name;
+        }
+        else if (segments.length === 3) {
+            const targetName = segments[0];
+            target = findCallTarget(scope.vm, targetName);
+            if (!target)
+                throw new TestError(`No sprite named ${JSON.stringify(targetName)} in the project`, {
+                    diagnostics: [locOf(node)],
+                });
+            blockName = `${segments[1]}.${segments[2]}`;
+        }
+        else {
+            throw new TestError(`Cannot fake unknown block ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+        }
+        const entry = scope.catalog?.[blockName] ?? _catalog_js__rspack_import_0.CATALOG[blockName];
+        if (!entry || !entry.opcode || (entry.runOnly && !String(entry.opcode).startsWith('fxRun_'))) {
+            const available = availableProcedures(scope.vm);
+            throw new TestError(`Cannot fake unknown block ${JSON.stringify(name)}` +
+                (available.length ? `. Project blocks: ${available.join(', ')}` : ''), { diagnostics: [locOf(node)] });
+        }
+        if ((entry.kind ?? 'command') === 'hat')
+            throw new TestError(`${JSON.stringify(name)} is an event and cannot be faked`, { diagnostics: [locOf(node)] });
+        const fieldNames = Object.keys(entry.fields || {});
+        const inputNames = Object.keys(entry.inputs || {}).filter((key) => entry.inputs[key].type !== 'substack');
+        const positional = fieldNames.length + inputNames.length;
+        if (params.length !== positional)
+            throw new TestError(`Fake ${JSON.stringify(name)} declares ${params.length} parameter(s) but ${blockName} takes ${positional}`, { diagnostics: [locOf(node)] });
+        const canonicalName = target ? `${fakeTargetName(target)}.${blockName}` : blockName;
+        fake = {
+            kind: 'catalog',
+            node,
+            declaredName: name,
+            canonicalName,
+            blockName,
+            target,
+            targetId: target?.id ?? null,
+            targetName: target ? fakeTargetName(target) : null,
+            entry,
+            opcode: entry.opcode,
+            resultKind: entry.kind ?? 'command',
+            params,
+            returns,
+            calls: [],
+        };
+        key = `catalog|${target?.id ?? '*'}|${blockName}`;
+    }
+    if (scope.fakes.has(key) ||
+        [...scope.fakes.values()].some((existing) => existing.declaredName === name && existing.kind === fake.kind)) {
+        throw new TestError(`A fake for ${JSON.stringify(fake.canonicalName)} is already declared`, {
+            diagnostics: [locOf(node)],
+        });
+    }
+    scope.fakes.set(key, fake);
+    if (fake.kind === 'catalog') {
+        installCompiledFakeHook(scope);
+        installProcedureFakeWrapper(scope);
+        ensureCatalogFakeWrapper(scope, fake.opcode);
+        rewriteCatalogFakeBlocks(fake, scope);
+        refreshCompiledFakes(scope);
+    }
+    else {
+        installCompiledFakeHook(scope);
+        installProcedureFakeWrapper(scope);
+        refreshCompiledFakes(scope);
+    }
+}
+/**
+ * Rewrite matched project catalog blocks as calls to a synthetic procedure.
+ * The compiled-procedure hook then intercepts them without disabling the VM
+ * compiler, so real returning procedures keep working in the same script.
+ */
+function rewriteCatalogFakeBlocks(fake, scope) {
+    const targets = fake.target ? [fake.target] : procedureTargets(scope.vm);
+    fake.compiledProccodes = new Map();
+    for (const target of targets) {
+        const blocks = target?.blocks;
+        const map = blocks?._blocks;
+        if (!map)
+            continue;
+        const existing = [...scope.fakes.values()].find((item) => item !== fake && item.kind === 'catalog' && item.opcode === fake.opcode && item.targetId === target.id);
+        if (existing)
+            continue;
+        const matches = Object.values(map).filter((block) => block && !block.shadow && block.opcode === fake.opcode);
+        if (matches.length === 0)
+            continue;
+        const stub = createSyntheticFakeProcedure(target, fake);
+        fake.compiledProccodes.set(target.id, stub.proccode);
+        for (const block of matches)
+            rewriteCatalogBlockAsCall(target, block, fake, stub, scope);
+        if (typeof blocks.resetCache === 'function')
+            blocks.resetCache();
+    }
+}
+/** Add an empty returning procedure whose function is replaced by the hook. */
+function createSyntheticFakeProcedure(target, fake) {
+    const map = target.blocks._blocks;
+    const base = `fxFake_${fake.params.length}_${String(target.id).replace(/[^A-Za-z0-9_]/g, '_')}_${fake.proccodeCounter ?? 0}`;
+    let sequence = 1;
+    let proccode = `${base}${fake.params.map(() => ' %s').join('')}`;
+    const taken = (code) => Object.values(map).some((block) => block?.mutation?.proccode === code);
+    while (taken(proccode)) {
+        sequence += 1;
+        proccode = `${base}_${sequence}${fake.params.map(() => ' %s').join('')}`;
+    }
+    const uniqueId = (label) => {
+        let id = `fx_${label}_${sequence}`;
+        let suffix = 1;
+        while (map[id] || map[`proto_${id}`]) {
+            suffix += 1;
+            id = `fx_${label}_${sequence}_${suffix}`;
+        }
+        return id;
+    };
+    const defId = uniqueId('fake_def');
+    const protoId = `proto_${defId}`;
+    const argIds = [];
+    const protoInputs = {};
+    for (let index = 0; index < fake.params.length; index += 1) {
+        const argId = `arg${index}`;
+        argIds.push(argId);
+        const argBlockId = uniqueId(`fake_arg${index}`);
+        map[argBlockId] = {
+            id: argBlockId,
+            opcode: 'argument_reporter_string_number',
+            next: null,
+            parent: protoId,
+            inputs: {},
+            fields: { VALUE: { name: 'VALUE', value: fake.params[index], id: null } },
+            shadow: true,
+            topLevel: false,
+        };
+        protoInputs[argId] = { name: argId, block: argBlockId, shadow: argBlockId };
+    }
+    const returnShadowId = uniqueId('fake_ret_text');
+    const retId = uniqueId('fake_ret');
+    map[returnShadowId] = {
+        id: returnShadowId,
+        opcode: 'text',
+        next: null,
+        parent: retId,
+        inputs: {},
+        fields: { TEXT: { name: 'TEXT', value: '0' } },
+        shadow: true,
+        topLevel: false,
+    };
+    map[retId] = {
+        id: retId,
+        opcode: 'procedures_return',
+        next: null,
+        parent: defId,
+        inputs: { return: { name: 'return', block: returnShadowId, shadow: returnShadowId } },
+        fields: {},
+        shadow: false,
+        topLevel: false,
+    };
+    map[protoId] = {
+        id: protoId,
+        opcode: 'procedures_prototype',
+        next: null,
+        parent: defId,
+        inputs: protoInputs,
+        fields: {},
+        shadow: true,
+        topLevel: false,
+        mutation: {
+            tagName: 'mutation',
+            children: [],
+            proccode,
+            argumentids: JSON.stringify(argIds),
+            argumentnames: JSON.stringify(fake.params),
+            argumentdefaults: JSON.stringify(fake.params.map(() => '')),
+            warp: 'false',
+        },
+    };
+    map[defId] = {
+        id: defId,
+        opcode: 'procedures_definition',
+        next: retId,
+        parent: null,
+        inputs: { custom_block: { name: 'custom_block', block: protoId, shadow: protoId } },
+        fields: {},
+        shadow: false,
+        topLevel: true,
+        x: 500,
+        y: 500,
+    };
+    return { proccode, argIds };
+}
+/** Replace one project catalog block with the synthetic fake procedure call. */
+function rewriteCatalogBlockAsCall(target, block, fake, stub, scope) {
+    const map = target.blocks._blocks;
+    const originalInputs = block.inputs ?? {};
+    const originalFields = block.fields ?? {};
+    const inputs = {};
+    let localSequence = 0;
+    const shadowId = (label) => {
+        while (true) {
+            localSequence += 1;
+            const id = `${block.id}_fx${label}${localSequence}`;
+            if (!map[id])
+                return id;
+        }
+    };
+    let argIndex = 0;
+    const addArgument = (inputBlockId, shadow) => {
+        const argId = stub.argIds[argIndex];
+        argIndex += 1;
+        if (!argId)
+            return;
+        if (map[inputBlockId] && map[inputBlockId].parent !== block.id)
+            map[inputBlockId].parent = block.id;
+        inputs[argId] = { name: argId, block: inputBlockId, shadow };
+    };
+    for (const name of Object.keys(fake.entry.fields || {})) {
+        const field = originalFields[name];
+        let value;
+        if (field && typeof field === 'object' && 'value' in field)
+            value = field.value;
+        else if (Array.isArray(field))
+            value = field[0];
+        else
+            value = field ?? (Array.isArray(fake.entry.fields[name]) ? fake.entry.fields[name][0] : fake.entry.fields[name]);
+        const id = shadowId('field');
+        map[id] = {
+            id,
+            opcode: 'text',
+            next: null,
+            parent: block.id,
+            inputs: {},
+            fields: { TEXT: { name: 'TEXT', value: String(value ?? '') } },
+            shadow: true,
+            topLevel: false,
+        };
+        addArgument(id, id);
+    }
+    const inputNames = Object.keys(fake.entry.inputs || {}).filter((name) => fake.entry.inputs[name].type !== 'substack');
+    for (const name of inputNames) {
+        const original = originalInputs[name];
+        let inputBlockId = original?.block ?? original?.shadow;
+        let shadow = original?.shadow ?? inputBlockId;
+        if (!inputBlockId) {
+            inputBlockId = shadowId('input');
+            shadow = inputBlockId;
+            map[inputBlockId] = {
+                id: inputBlockId,
+                opcode: 'text',
+                next: null,
+                parent: block.id,
+                inputs: {},
+                fields: { TEXT: { name: 'TEXT', value: String(fake.entry.inputs[name].default ?? '') } },
+                shadow: true,
+                topLevel: false,
+            };
+        }
+        addArgument(inputBlockId, shadow);
+    }
+    void scope;
+    block.opcode = 'procedures_call';
+    block.inputs = inputs;
+    block.fields = {};
+    block.mutation = {
+        tagName: 'mutation',
+        children: [],
+        proccode: stub.proccode,
+        argumentids: JSON.stringify(stub.argIds),
+        warp: 'false',
+    };
+}
+/**
+ * Compiled project procedures live in each thread's `procedures` map. Hook
+ * thread compilation so faked procedures are replaced there too, while
+ * keeping the compiler enabled for real returning procedures.
+ */
+function installCompiledFakeHook(scope) {
+    const runtime = scope.vm?.runtime;
+    if (!runtime || scope.compiledFakeHookInstalled)
+        return;
+    scope.compiledFakeHookInstalled = true;
+    const originalPushThread = runtime._pushThread;
+    if (typeof originalPushThread === 'function') {
+        scope.originalPushThread = originalPushThread;
+        runtime._pushThread = function (...args) {
+            const thread = originalPushThread.apply(this, args);
+            hookThreadForCompiledFakes(thread, scope);
+            return thread;
+        };
+    }
+    for (const thread of runtime.threads ?? [])
+        hookThreadForCompiledFakes(thread, scope);
+}
+/** Restore the runtime thread hook installed for compiled project fakes. */
+function restoreCompiledFakeHook(scope) {
+    const runtime = scope.vm?.runtime;
+    if (runtime && scope.originalPushThread)
+        runtime._pushThread = scope.originalPushThread;
+    scope.originalPushThread = null;
+}
+/** Wrap one thread's tryCompile so fakes are applied right after compilation. */
+function hookThreadForCompiledFakes(thread, scope) {
+    if (!thread || thread.__fxFakeHook) {
+        applyCompiledFakesToThread(thread, scope);
+        return;
+    }
+    thread.__fxFakeHook = true;
+    const originalTryCompile = thread.tryCompile;
+    if (typeof originalTryCompile === 'function') {
+        thread.tryCompile = function (...args) {
+            const result = originalTryCompile.apply(this, args);
+            applyCompiledFakesToThread(this, scope);
+            return result;
+        };
+    }
+    applyCompiledFakesToThread(thread, scope);
+}
+/** Apply current project-procedure fakes to existing compiled threads. */
+function refreshCompiledFakes(scope) {
+    for (const thread of scope.vm?.runtime?.threads ?? [])
+        hookThreadForCompiledFakes(thread, scope);
+}
+/** Replace matching compiled procedure functions on one thread. */
+function applyCompiledFakesToThread(thread, scope) {
+    const procedures = thread?.procedures;
+    if (!procedures)
+        return;
+    const target = thread.target;
+    for (const key of Object.keys(procedures)) {
+        if (!/^[ZW]/.test(key))
+            continue;
+        const proccode = key.slice(1);
+        const procName = proccode.split(/\s+/)[0] ?? '';
+        let fake = findRuntimeProcedureFake(scope, target, procName, null);
+        if (!fake) {
+            for (const item of scope.fakes.values()) {
+                if (item.kind === 'catalog' && item.compiledProccodes?.get(target?.id) === proccode) {
+                    fake = item;
+                    break;
+                }
+            }
+        }
+        if (!fake)
+            continue;
+        const original = procedures[key];
+        if (!original || original.__fxFakeWrapper)
+            continue;
+        const isGenerator = original?.constructor?.name === 'GeneratorFunction';
+        let wrapper;
+        if (isGenerator) {
+            wrapper = function* (...values) {
+                yield* [];
+                return evaluateFakeResult(fake, values, scope);
+            };
+        }
+        else {
+            wrapper = function (...values) {
+                return evaluateFakeResult(fake, values, scope);
+            };
+        }
+        wrapper.__fxFakeWrapper = true;
+        procedures[key] = wrapper;
+    }
+}
+/** Install one wrapper around the interpreter primitive for project procedures. */
+function installProcedureFakeWrapper(scope) {
+    const runtime = scope.vm?.runtime;
+    const primitives = runtime?._primitives;
+    if (!primitives || typeof primitives.procedures_call !== 'function' || scope.wrappedPrimitives.has('procedures_call'))
+        return;
+    const original = primitives.procedures_call;
+    primitives.procedures_call = function (...callArgs) {
+        const [args, util] = callArgs;
+        const mutation = args?.mutation ?? {};
+        const proccode = String(mutation.proccode ?? '').trim();
+        const procName = proccode.split(/\s+/)[0] ?? '';
+        const values = procedureRuntimeArgs(args);
+        const fake = findRuntimeProcedureFake(scope, util?.target, procName, values.length);
+        if (fake)
+            return evaluateFakeResult(fake, values, scope);
+        return original.apply(this, callArgs);
+    };
+    scope.wrappedPrimitives.set('procedures_call', original);
+}
+/** Positional arguments passed to an interpreter `procedures_call`. */
+function procedureRuntimeArgs(args) {
+    let argIds = [];
+    try {
+        const parsed = JSON.parse(args?.mutation?.argumentids ?? '[]');
+        if (Array.isArray(parsed))
+            argIds = parsed;
+    }
+    catch {
+        argIds = [];
+    }
+    if (argIds.length)
+        return argIds.map((id) => args?.[id]);
+    return Object.keys(args ?? {})
+        .filter((key) => /^arg\d+$/.test(key))
+        .sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))
+        .map((key) => args[key]);
+}
+/** Find a fake matching a project procedure call (arity null ignores arity). */
+function findRuntimeProcedureFake(scope, target, name, arity) {
+    for (const fake of scope.fakes.values()) {
+        if (fake.kind !== 'procedure')
+            continue;
+        if (fake.procName !== name)
+            continue;
+        if (arity != null && fake.params.length !== arity)
+            continue;
+        if (targetMatchesFake(fake, target))
+            return fake;
+    }
+    return null;
+}
+/** Install a wrapper around one interpreter catalog primitive. */
+function ensureCatalogFakeWrapper(scope, opcode) {
+    const runtime = scope.vm?.runtime;
+    const primitives = runtime?._primitives;
+    if (!primitives || typeof primitives[opcode] !== 'function' || scope.wrappedPrimitives.has(opcode))
+        return;
+    const original = primitives[opcode];
+    primitives[opcode] = function (...callArgs) {
+        const [args, util] = callArgs;
+        const fake = findRuntimeCatalogFake(scope, opcode, util?.target);
+        if (fake) {
+            const values = catalogRuntimePositional(fake, args);
+            return evaluateFakeResult(fake, values, scope);
+        }
+        return original.apply(this, callArgs);
+    };
+    scope.wrappedPrimitives.set(opcode, original);
+}
+/** Find a target-specific or generic catalog fake for an opcode. */
+function findRuntimeCatalogFake(scope, opcode, target) {
+    let generic = null;
+    for (const fake of scope.fakes.values()) {
+        if (fake.kind !== 'catalog' || fake.opcode !== opcode)
+            continue;
+        if (fake.targetId != null) {
+            if (targetMatchesFake(fake, target))
+                return fake;
+        }
+        else {
+            generic = fake;
+        }
+    }
+    return generic;
+}
+/** Positional values from an interpreted catalog primitive call. */
+function catalogRuntimePositional(fake, args) {
+    const entry = fake.entry;
+    const fieldNames = Object.keys(entry.fields || {});
+    const inputNames = Object.keys(entry.inputs || {}).filter((key) => entry.inputs[key].type !== 'substack');
+    return [...fieldNames, ...inputNames].map((name) => {
+        if (args && Object.prototype.hasOwnProperty.call(args, name))
+            return args[name];
+        if (entry.fields && Object.prototype.hasOwnProperty.call(entry.fields, name)) {
+            const declared = entry.fields[name];
+            return Array.isArray(declared) ? declared[0] : declared;
+        }
+        return entry.inputs?.[name]?.default ?? '';
+    });
+}
+/** Restore every interpreter primitive replaced for fakes. */
+function restoreFakeWrappers(scope) {
+    const primitives = scope.vm?.runtime?._primitives;
+    if (primitives) {
+        for (const [opcode, original] of scope.wrappedPrimitives)
+            primitives[opcode] = original;
+    }
+    scope.wrappedPrimitives.clear();
+}
+/** Remember one generated value, retaining only the latest entries. */
+function recordGenerated(scope, value) {
+    const generated = scope.generated;
+    generated.count += 1;
+    generated.last.push(cloneValue(value));
+    if (generated.last.length > GENERATED_LIMIT)
+        generated.last.shift();
+}
+/** Evaluate a `generate.*` expression using the test's independent stream. */
+async function generateValue(segments, node, scope) {
+    const name = segments.join('.');
+    const specs = {
+        integer: [2, 2],
+        number: [2, 2],
+        string: [2, 3],
+        boolean: [0, 0],
+        pick: [1, 1],
+    };
+    const spec = specs[name];
+    if (!spec) {
+        throw new TestError(`Unknown generator generate.${name || ''}`, { diagnostics: [locOf(node)] });
+    }
+    const count = node.args?.length ?? 0;
+    if (count < spec[0] || count > spec[1]) {
+        const expected = spec[0] === spec[1] ? `${spec[0]}` : `${spec[0]} to ${spec[1]}`;
+        throw new TestError(`generate.${name} expects ${expected} argument(s), got ${count}`, {
+            diagnostics: [locOf(node)],
+        });
+    }
+    const values = [];
+    for (const arg of node.args ?? [])
+        values.push(await evaluate(arg, scope));
+    const random = scope.generatorRandom;
+    let result;
+    switch (name) {
+        case 'integer': {
+            const low = Number(values[0]);
+            const high = Number(values[1]);
+            if (!Number.isFinite(low) || !Number.isFinite(high))
+                throw new TestError('generate.integer expects finite numbers', { diagnostics: [locOf(node)] });
+            const min = Math.ceil(low);
+            const max = Math.floor(high);
+            if (min > max)
+                throw new TestError('generate.integer needs min <= max', { diagnostics: [locOf(node)] });
+            result = min + Math.floor(random() * (max - min + 1));
+            break;
+        }
+        case 'number': {
+            const min = Number(values[0]);
+            const max = Number(values[1]);
+            if (!Number.isFinite(min) || !Number.isFinite(max))
+                throw new TestError('generate.number expects finite numbers', { diagnostics: [locOf(node)] });
+            if (min > max)
+                throw new TestError('generate.number needs min <= max', { diagnostics: [locOf(node)] });
+            result = min + random() * (max - min);
+            if (!Number.isFinite(result))
+                throw new TestError('generate.number range is too large', { diagnostics: [locOf(node)] });
+            break;
+        }
+        case 'string': {
+            const min = Number(values[0]);
+            const max = Number(values[1]);
+            if (!Number.isFinite(min) || !Number.isFinite(max) || !Number.isInteger(min) || !Number.isInteger(max))
+                throw new TestError('generate.string expects integer lengths', { diagnostics: [locOf(node)] });
+            if (min < 0 || max < min)
+                throw new TestError('generate.string needs 0 <= minLength <= maxLength', { diagnostics: [locOf(node)] });
+            if (max > 1024)
+                throw new TestError('generate.string max length is 1024', { diagnostics: [locOf(node)] });
+            const alphabet = values.length === 3 ? values[2] : DEFAULT_ALPHABET;
+            if (typeof alphabet !== 'string' || alphabet.length === 0)
+                throw new TestError('generate.string alphabet must be a non-empty string', { diagnostics: [locOf(node)] });
+            const chars = Array.from(alphabet);
+            const length = min + Math.floor(random() * (max - min + 1));
+            let text = '';
+            for (let index = 0; index < length; index += 1)
+                text += chars[Math.floor(random() * chars.length)];
+            result = text;
+            break;
+        }
+        case 'boolean':
+            result = random() < 0.5;
+            break;
+        case 'pick': {
+            const valuesList = values[0];
+            if (!Array.isArray(valuesList) || valuesList.length === 0)
+                throw new TestError('generate.pick expects a non-empty array', { diagnostics: [locOf(node)] });
+            result = valuesList[Math.floor(random() * valuesList.length)];
+            break;
+        }
+    }
+    recordGenerated(scope, result);
+    return result;
+}
 /** Evaluate a test-language expression. */
 async function evaluate(node, scope) {
     switch (node.type) {
@@ -19395,6 +22062,8 @@ async function evaluate(node, scope) {
         case 'String':
         case 'Boolean':
             return node.value;
+        case 'Null':
+            return null;
         case 'ArrayLiteral': {
             const items = [];
             for (const item of node.items)
@@ -19413,6 +22082,13 @@ async function evaluate(node, scope) {
             if (object == null || !(node.property in Object(object)))
                 throw new TestError(`Value has no property ${JSON.stringify(node.property)}`, { diagnostics: [locOf(node)] });
             return object[node.property];
+        }
+        case 'Index': {
+            const object = await evaluate(node.object, scope);
+            const index = await evaluate(node.index, scope);
+            if (object == null || !(index in Object(object)))
+                throw new TestError(`Value has no index ${formatValue(index)}`, { diagnostics: [locOf(node)] });
+            return object[index];
         }
         case 'Unary': {
             const value = await evaluate(node.operand, scope);
@@ -19436,6 +22112,8 @@ async function evaluateBinary(node, scope) {
         return truthy(await evaluate(node.left, scope)) || truthy(await evaluate(node.right, scope));
     const left = await evaluate(node.left, scope);
     const right = await evaluate(node.right, scope);
+    if (node.op === '??')
+        return isMissingValue(left) ? right : left;
     switch (node.op) {
         case '==':
         case '!=':
@@ -19483,7 +22161,7 @@ async function callTestFunction(node, scope) {
             value: node.args[index] ? await evaluate(node.args[index], scope) : 0,
         });
     try {
-        await executeStatements(fn.body, local);
+        await executeBody(fn.body, local);
     }
     catch (signal) {
         if (signal instanceof ReturnSignal)
@@ -19497,6 +22175,8 @@ async function evaluateCall(node, scope) {
     const segments = node.segments ?? String(node.name).split('.');
     if (segments[0] === 'state')
         return stateQuery(segments.slice(1), node, scope);
+    if (segments[0] === 'generate')
+        return generateValue(segments.slice(1), node, scope);
     if (scope.functions.has(node.name))
         return callTestFunction(node, scope);
     const catalog = await callCatalogBlock(node, scope);
@@ -19628,6 +22308,9 @@ function resolveProcedure(node, scope) {
  */
 async function callProjectProcedure(node, scope) {
     const { target, procedure } = resolveProcedure(node, scope);
+    const fake = findTestFakeForCall(node, scope, 'procedure');
+    if (fake)
+        return await callFakeExpression(node, fake, scope);
     const { vm } = scope;
     const blocks = target.blocks;
     if (!blocks?._blocks)
@@ -19992,6 +22675,9 @@ async function callCatalogBlock(node, scope, { asStatement = false } = {}) {
         throw new TestError(`${node.name} returns a value and cannot be used as a statement`, {
             diagnostics: [locOf(node)],
         });
+    const fake = findTestFakeForCall(node, scope, 'catalog');
+    if (fake)
+        return { value: await callFakeExpression(node, fake, scope), kind: fake.resultKind };
     const { vm } = scope;
     const blocks = target?.blocks;
     if (!blocks?._blocks)
@@ -20169,6 +22855,14 @@ async function stateQuery(segments, node, scope) {
                 });
             return sprite[property];
         }
+        case 'calls': {
+            const fake = findFakeByName(scope, args[0]);
+            return fake.calls.map((call) => call.map(cloneValue));
+        }
+        case 'callCount': {
+            const fake = findFakeByName(scope, args[0]);
+            return fake.calls.length;
+        }
         case 'broadcasted':
             return scope.broadcasts.has(String(args[0]));
         case 'errors':
@@ -20181,14 +22875,140 @@ async function stateQuery(segments, node, scope) {
             });
     }
 }
-/** Run a list of test statements in order. */
+/** Run a list of test statements in order (for nested blocks). */
 async function executeStatements(statements, scope) {
-    for (const statement of statements) {
+    for (const statement of statements ?? []) {
         checkDeadline(scope);
         await executeStatement(statement, scope);
         if (scope.explicitFailure)
             throw new AssertionFailure(scope.explicitFailure);
     }
+}
+/** Reject return, defer or stopping actions inside a test cleanup body. */
+function validateTestCleanup(statements) {
+    const visit = (statement) => {
+        if (!statement)
+            return;
+        if (statement.type === 'Return')
+            throw new TestError('defer cleanup cannot contain `return`', { diagnostics: [locOf(statement)] });
+        if (statement.type === 'Defer')
+            throw new TestError('defer cleanup cannot contain another `defer`', {
+                diagnostics: [locOf(statement)],
+            });
+        if (statement.type === 'BlockCall' &&
+            ['control.stop', 'control.deleteThisClone', 'reset'].includes((statement.segments ?? [statement.name]).join('.'))) {
+            throw new TestError(`defer cleanup cannot call ${statement.name}()`, {
+                diagnostics: [locOf(statement)],
+            });
+        }
+        if (statement.type === 'If') {
+            for (const item of statement.then ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'BlockCall') {
+            for (const item of statement.body ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'Match') {
+            for (const kase of statement.cases ?? [])
+                for (const item of kase.body ?? [])
+                    visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (['Repeat', 'While', 'Forever'].includes(statement.type)) {
+            for (const item of statement.body ?? [])
+                visit(item);
+        }
+    };
+    for (const statement of statements ?? [])
+        visit(statement);
+}
+/** Reject a nested defer anywhere outside the top level of a test/function body. */
+function validateNestedDefers(statements) {
+    const visit = (statement) => {
+        if (!statement)
+            return;
+        if (statement.type === 'Defer')
+            throw new TestError('defer must be directly inside a test or function body', {
+                diagnostics: [locOf(statement)],
+            });
+        if (statement.type === 'If') {
+            for (const item of statement.then ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'BlockCall') {
+            for (const item of statement.body ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'Match') {
+            for (const kase of statement.cases ?? [])
+                for (const item of kase.body ?? [])
+                    visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (['Repeat', 'While', 'Forever'].includes(statement.type)) {
+            for (const item of statement.body ?? [])
+                visit(item);
+        }
+    };
+    for (const statement of statements ?? [])
+        visit(statement);
+}
+/** Run a test/function body with its direct defers on normal and return exits. */
+async function executeBody(statements, scope) {
+    const normal = [];
+    const cleanups = [];
+    for (const statement of statements ?? []) {
+        if (statement.type === 'Defer') {
+            const cleanup = statement.body ?? [];
+            validateTestCleanup(cleanup);
+            cleanups.push(cleanup);
+        }
+        else {
+            normal.push(statement);
+        }
+    }
+    validateNestedDefers(normal);
+    let returned = null;
+    try {
+        for (const statement of normal) {
+            checkDeadline(scope);
+            await executeStatement(statement, scope);
+            if (scope.explicitFailure)
+                throw new AssertionFailure(scope.explicitFailure);
+        }
+    }
+    catch (error) {
+        if (error instanceof ReturnSignal)
+            returned = error;
+        else
+            throw error;
+    }
+    for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+        await executeStatements(cleanups[index], scope);
+    }
+    if (returned)
+        throw returned;
+}
+/** Constant value of one `match` case label. */
+function testMatchLabelValue(label) {
+    if (label.type === 'Number' || label.type === 'String' || label.type === 'Boolean')
+        return label.value;
+    if (label.type === 'Unary' && label.op === '-' && label.operand?.type === 'Number')
+        return -Number(label.operand.value);
+    throw new TestError('match case labels must be constant numbers, strings, or booleans', {
+        diagnostics: [locOf(label)],
+    });
 }
 /** Run one statement node. */
 async function executeStatement(node, scope) {
@@ -20245,6 +23065,27 @@ async function executeStatement(node, scope) {
                 checkDeadline(scope);
                 await executeStatements(node.body, scope);
             }
+        case 'Match': {
+            const labels = node.cases.map((kase) => (kase.labels ?? []).map(testMatchLabelValue));
+            const value = await evaluate(node.value, scope);
+            for (let index = 0; index < node.cases.length; index += 1) {
+                const matched = labels[index].some((label) => compareValues(value, label) === 0);
+                if (matched) {
+                    await executeStatements(node.cases[index].body ?? [], scope);
+                    return;
+                }
+            }
+            if (node.else)
+                await executeStatements(node.else, scope);
+            return;
+        }
+        case 'Defer':
+            throw new TestError('defer must be directly inside a test or function body', {
+                diagnostics: [locOf(node)],
+            });
+        case 'FakeDecl':
+            registerFake(node, scope);
+            return;
         case 'Return':
             throw new ReturnSignal(node.value ? await evaluate(node.value, scope) : 0);
         case 'Expect':
@@ -20365,6 +23206,8 @@ async function executeAction(node, scope) {
             scope.progress.ticks = 0;
             scope.broadcasts.clear();
             scope.capture.errors.length = 0;
+            for (const fake of scope.fakes.values())
+                fake.calls.length = 0;
             return;
         }
         case 'start':
@@ -20530,6 +23373,7 @@ async function runOneTest(options) {
  */
 async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trustedExtensionUrls = [], allowedExtensionUrls = [], extensionSandboxModes = {}, security, sourceMap = null, prompt = null, endpoint = null, }) {
     const started = performance.now();
+    const effectiveSeed = test.seed != null ? test.seed : seed;
     const promptHandler = prompt ?? (() => '');
     let finished = false;
     let vm;
@@ -20550,7 +23394,10 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
             status: 'error',
             durationMs: Math.round(performance.now() - started),
             ticks: 0,
-            seed,
+            seed: effectiveSeed,
+            generatorVersion: GENERATOR_VERSION,
+            generated: [],
+            generatedCount: 0,
             error: {
                 name: error?.name ?? 'ProjectLoadError',
                 message: `could not load the project: ${error?.message ?? String(error)}`,
@@ -20587,11 +23434,11 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
         capture.errorSources.push(_source_map_js__rspack_import_1.locateRuntimeError(sourceMap, runtime));
     };
     console.warn = (...args) => capture.warnings.push(args.map(String).join(' '));
-    Math.random = mulberry32(seed);
+    Math.random = mulberry32(effectiveSeed);
     const scope = createScope({
         vm,
         config,
-        seed,
+        seed: effectiveSeed,
         capture,
         catalog,
         sourceMap,
@@ -20600,7 +23447,12 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
     });
     scope.promptHandler = promptHandler;
     scope.endpointClient = endpoint?.client ?? null;
+    scope.helperNames = new Set((helpers ?? []).filter((item) => item.type === 'FunctionDecl').map((item) => item.name));
     scope.initial = snapshotVm(vm);
+    if (hasFakeDecl(test) || (helpers ?? []).some((item) => hasFakeDecl(item))) {
+        installCompiledFakeHook(scope);
+        installProcedureFakeWrapper(scope);
+    }
     const currentSource = () => _source_map_js__rspack_import_1.locateRuntimeError(sourceMap, runtime);
     const failureFor = (name, line, source) => ({
         name,
@@ -20724,7 +23576,7 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
     let failure = null;
     try {
         await executeStatements(helpers, scope);
-        await executeStatements(test.body, scope);
+        await executeBody(test.body, scope);
         if (scope.explicitFailure)
             throw new AssertionFailure(scope.explicitFailure);
         // Work that finished within the budget still passes; only a late
@@ -20786,6 +23638,8 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
         console.error = originalError;
         console.warn = originalWarn;
         Math.random = originalRandom;
+        restoreFakeWrappers(scope);
+        restoreCompiledFakeHook(scope);
         try {
             vm.stopAll();
         }
@@ -20793,16 +23647,22 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
             // A VM that failed to load has nothing to stop.
         }
     }
-    return {
+    const outcome = {
         name: test.name,
         status,
         durationMs: Math.round(performance.now() - started),
         ticks: scope.progress.ticks,
-        seed,
+        seed: effectiveSeed,
+        generatorVersion: GENERATOR_VERSION,
         error: failure,
         prompts: scope.prompts,
         prints: capture.prints,
     };
+    if (status !== 'passed') {
+        outcome.generated = scope.generated.last.map(cloneValue);
+        outcome.generatedCount = scope.generated.count;
+    }
+    return outcome;
 }
 // ---------------------------------------------------------------------- driver
 /** One-line description of a failure, with its source location. */
@@ -20821,6 +23681,7 @@ function describeFailure(error) {
  * @param {string[]} [options.files] explicit test files, relative to `cwd`
  * @param {string} [options.cwd] base for explicit files
  * @param {string} [options.filter] substring matched against file and test names
+ * @param {Array<string|{name: string, file?: string}>} [options.testSelection] exact tests to run; takes precedence over `filter`
  * @param {object} [options.loaded] preloaded project config
  * @param {Record<string, object>} [options.catalog]
  * @param {Record<string, string>} [options.extensionUrls]
@@ -20834,7 +23695,7 @@ function describeFailure(error) {
  * @param {(event: object) => void} [options.onEvent]
  * @returns {Promise<object>}
  */
-async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', loaded: provided, catalog, extensionUrls, extensionState, security, seed, timeout, ticksPerSecond, failOnRuntimeError, slow, allowProjectExtensions = false, allowExternalIO = false, prompt, endpoint = null, onEvent = () => { }, } = {}) {
+async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', testSelection = [], loaded: provided, catalog, extensionUrls, extensionState, security, seed, timeout, ticksPerSecond, failOnRuntimeError, slow, allowProjectExtensions = false, allowExternalIO = false, prompt, endpoint = null, onEvent = () => { }, } = {}) {
     if (!fs)
         throw new TestError('runTests needs a project filesystem');
     const started = performance.now();
@@ -20866,6 +23727,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', lo
     const result = {
         dir: root,
         seed: config.seed,
+        generatorVersion: GENERATOR_VERSION,
         version: _brand_js__rspack_import_7.productVersion(),
         startTime: startDate.toISOString(),
         durationMs: 0,
@@ -20890,6 +23752,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', lo
         event: 'run-start',
         dir: root,
         seed: config.seed,
+        generatorVersion: GENERATOR_VERSION,
         version: result.version,
     });
     if (discovered.length === 0) {
@@ -20917,9 +23780,29 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', lo
         return result;
     }
     // Discovery happens before the build so reporters can show every selected
-    // test as pending, then running, then completed.
+    // test as pending, then running, then completed. Exact selection takes
+    // precedence over the substring filter, so a short test name cannot run
+    // another test that happens to contain it.
+    const normalizeSelectionFile = (file) => {
+        const absolute = _paths_js__rspack_import_4.resolvePath(root, file);
+        return _paths_js__rspack_import_4.isInside(root, absolute) ? _paths_js__rspack_import_4.relativePath(root, absolute) : _paths_js__rspack_import_4.normalizePath(file);
+    };
+    const selections = (Array.isArray(testSelection) ? testSelection : []).map((item) => {
+        const raw = typeof item === 'string' ? { name: item } : (item ?? {});
+        if (typeof raw.name !== 'string')
+            throw new TestError('testSelection entries need a test name');
+        const file = raw.file == null || raw.file === '' ? null : normalizeSelectionFile(String(raw.file));
+        return { name: raw.name, file };
+    });
+    const useExactSelection = selections.length > 0;
     const needle = String(filter ?? '').toLowerCase();
-    const wanted = (file, test) => needle === '' || file.toLowerCase().includes(needle) || test.toLowerCase().includes(needle);
+    const matchesSelection = (file, test) => {
+        const normalized = _paths_js__rspack_import_4.normalizePath(file);
+        return selections.some((entry) => entry.name === test && (entry.file == null || entry.file === normalized));
+    };
+    const wanted = (file, test) => useExactSelection
+        ? matchesSelection(file, test)
+        : needle === '' || file.toLowerCase().includes(needle) || test.toLowerCase().includes(needle);
     onEvent({
         event: 'discovered',
         files: parsed.files
@@ -21014,6 +23897,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', lo
                 event: 'test-start',
                 file: file.file,
                 name: test.name,
+                seed: test.seed != null ? test.seed : config.seed,
                 status: 'running',
             });
             let outcome;
@@ -21050,7 +23934,10 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', lo
                     status: 'error',
                     durationMs: 0,
                     ticks: 0,
-                    seed: config.seed,
+                    seed: test.seed != null ? test.seed : config.seed,
+                    generatorVersion: GENERATOR_VERSION,
+                    generated: [],
+                    generatedCount: 0,
                     error: {
                         name: error?.name ?? 'Error',
                         message: error?.message ?? String(error),
@@ -21113,7 +24000,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', lo
     if (result.counts.tests === 0)
         result.diagnostics.push({
             file: null,
-            message: `No tests matched ${JSON.stringify(filter)}`,
+            message: useExactSelection ? 'No tests matched the selected tests' : `No tests matched ${JSON.stringify(filter)}`,
         });
     onEvent({ event: 'run-end', result });
     return result;
@@ -21123,6 +24010,94 @@ function formatFailure(error) {
     return describeFailure(error);
 }
 //# sourceMappingURL=runner.js.map
+
+},
+"./dist/timing.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
+__webpack_require__.r(__webpack_exports__);
+__webpack_require__.d(__webpack_exports__, {
+  TimingCollector: () => (TimingCollector),
+  createTimingCollector: () => (createTimingCollector),
+  nowMs: () => (nowMs)
+});
+/**
+ * Optional compile timing collection.
+ *
+ * Timings are diagnostic data. They never enter project JSON, archives,
+ * manifests, or cache keys.
+ */
+/** High-resolution clock available in Node and browsers. */
+function nowMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+}
+function roundMs(value) {
+    return Math.round(value * 1000) / 1000;
+}
+class TimingCollector {
+    stages = new Map();
+    targets = new Map();
+    listener;
+    constructor(listener = null) {
+        this.listener = listener;
+    }
+    add(stage, durationMs, target) {
+        const safeDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+        this.stages.set(stage, (this.stages.get(stage) ?? 0) + safeDuration);
+        if (target) {
+            let entry = this.targets.get(target);
+            if (!entry) {
+                entry = { stages: new Map(), totalMs: 0 };
+                this.targets.set(target, entry);
+            }
+            entry.stages.set(stage, (entry.stages.get(stage) ?? 0) + safeDuration);
+            entry.totalMs += safeDuration;
+        }
+        if (this.listener) {
+            try {
+                this.listener({
+                    stage,
+                    durationMs: roundMs(safeDuration),
+                    ...(target ? { target } : {}),
+                });
+            }
+            catch {
+                // Diagnostics must never break a compile.
+            }
+        }
+    }
+    time(stage, run, target) {
+        const start = nowMs();
+        try {
+            return run();
+        }
+        finally {
+            this.add(stage, nowMs() - start, target);
+        }
+    }
+    report() {
+        const stages = {};
+        for (const [stage, duration] of this.stages)
+            stages[stage] = roundMs(duration);
+        const targets = [...this.targets.entries()].map(([name, entry]) => {
+            const targetStages = {};
+            for (const [stage, duration] of entry.stages)
+                targetStages[stage] = roundMs(duration);
+            return { name, stages: targetStages, totalMs: roundMs(entry.totalMs) };
+        });
+        let totalMs = 0;
+        for (const value of this.stages.values())
+            totalMs += value;
+        return { stages, targets, totalMs: roundMs(totalMs) };
+    }
+}
+/** Build a collector only when timing was requested. */
+function createTimingCollector(option) {
+    if (!option)
+        return null;
+    if (typeof option === 'function')
+        return new TimingCollector(option);
+    return option === true ? new TimingCollector() : null;
+}
+//# sourceMappingURL=timing.js.map
 
 },
 "./dist/vm.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
@@ -21457,11 +24432,19 @@ async function loadBundleInWorker(url) {
     // in a module worker, so attach the bundle export explicitly.
     new Function(`${source}\n;globalThis.FXVM = FXVM;`)();
 }
+let loadedVmUrl = null;
 /** Load the packaged VM bundle into the current page or worker. */
 async function loadVendoredVm(options = {}) {
-    if (typeof vmExportsOrNull()?.VirtualMachine === 'function')
+    const requestedUrl = options.url != null ? String(options.url) : null;
+    if (typeof vmExportsOrNull()?.VirtualMachine === 'function') {
+        if (requestedUrl != null && loadedVmUrl !== requestedUrl) {
+            throw new Error(loadedVmUrl == null
+                ? `A PenguinMod VM bundle is already loaded and cannot be replaced with ${requestedUrl} in the same worker`
+                : `The PenguinMod VM bundle is already loaded from ${loadedVmUrl}; cannot load ${requestedUrl} in the same worker`);
+        }
         return;
-    const url = options.url ?? vendoredVmUrl();
+    }
+    const url = requestedUrl ?? String(vendoredVmUrl());
     if (typeof document === 'undefined') {
         await loadBundleInWorker(url);
     }
@@ -21469,6 +24452,7 @@ async function loadVendoredVm(options = {}) {
         await _browser_script_js__rspack_import_3.loadClassicScript(url);
     }
     vmExports();
+    loadedVmUrl = url;
 }
 /**
  * Load the vendored VM and register it as the project loader.
@@ -21848,7 +24832,7 @@ __webpack_require__.d(__webpack_exports__, {
   timestampTag: () => (timestampTag),
   visit: () => (visit)
 });
-/*! js-yaml 5.6.1 https://github.com/nodeca/js-yaml @license MIT */
+/*! js-yaml 5.6.2 https://github.com/nodeca/js-yaml @license MIT */
 //#region src/tag.ts
 /**
 * Returned by a scalar resolver when the source does not match its tag.
@@ -23271,8 +26255,11 @@ function getDoubleQuotedValue(input, start, end) {
 			result += input.slice(captureStart, position);
 			position++;
 			const escaped = input.charCodeAt(position);
-			if (escaped === 10 || escaped === 13) position = skipFoldedBreaks(input, position, end).position;
-			else if (escaped < 256 && simpleEscapeCheck[escaped]) {
+			if (escaped === 10 || escaped === 13) {
+				const fold = skipFoldedBreaks(input, position, end);
+				result += "\n".repeat(fold.breaks - 1);
+				position = fold.position;
+			} else if (escaped < 256 && simpleEscapeCheck[escaped]) {
 				result += simpleEscapeMap[escaped];
 				position++;
 			} else {
@@ -24512,12 +27499,13 @@ function readDocument(state) {
 * @category Events
 */
 function parseEvents(input, options) {
-	const length = input.length;
+	const nullpos = input.indexOf("\0");
+	if (nullpos !== -1) YAMLException.throwAt(input, nullpos, "null byte is not allowed in input", options?.filename);
 	const state = {
 		...DEFAULT_PARSER_OPTIONS,
 		...options,
-		input: `${input}\0`,
-		length,
+		input: [input, "\0"].join(""),
+		length: input.length,
 		position: 0,
 		line: 0,
 		lineStart: 0,
@@ -24528,8 +27516,6 @@ function parseEvents(input, options) {
 		tagHandlers: Object.create(null),
 		events: []
 	};
-	const nullpos = input.indexOf("\0");
-	if (nullpos !== -1) YAMLException.throwAt(input, nullpos, "null byte is not allowed in input", state.filename);
 	while (state.position < state.length) {
 		skipByteOrderMark(state);
 		skipSeparationSpace(state, true);

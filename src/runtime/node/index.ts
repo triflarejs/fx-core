@@ -29,6 +29,8 @@ import { createNodeEndpointHost } from './endpoints.js';
 export { createNodeEndpointHost };
 export { runExecutionChild } from './child-runtime.js';
 export { setVmBundlePath, setVmBundleSource } from './vm.js';
+export { createFileCompileCache, FileCompileCache } from './cache.js';
+export type { FileCompileCacheOptions } from './cache.js';
 export type { NodeEndpointHostOptions } from './endpoints.js';
 export type { ExecutionOptions, NodeChildProcessOptions } from '../options.js';
 

@@ -82,6 +82,10 @@ function staticValue(expr: any): any {
     case 'Binary': {
       const left = staticValue(expr.left);
       const right = staticValue(expr.right);
+      if (expr.op === '??') {
+        if (left === null) return null;
+        return String(left) === '' ? right : left;
+      }
       if (expr.op === 'and') {
         if (left !== null && !truthy(left)) return false;
         if (left !== null && right !== null) return truthy(right);
@@ -184,6 +188,11 @@ function countStatements(statements: any[]): number {
       } else if (statement.type === 'BlockCall') {
         visit(statement.body);
         visit(statement.else);
+      } else if (statement.type === 'Match') {
+        for (const kase of statement.cases || []) visit(kase.body);
+        visit(statement.else);
+      } else if (statement.type === 'Defer') {
+        visit(statement.body);
       }
     }
   };
@@ -196,6 +205,14 @@ function alwaysReturns(statements: any[]): boolean {
   for (const statement of statements ?? []) {
     if (statement.type === 'Return') return true;
     if (statement.type === 'If' && statement.else && alwaysReturns(statement.then) && alwaysReturns(statement.else)) {
+      return true;
+    }
+    if (
+      statement.type === 'Match' &&
+      statement.else &&
+      statement.cases.every((kase: any) => alwaysReturns(kase.body)) &&
+      alwaysReturns(statement.else)
+    ) {
       return true;
     }
   }
@@ -625,6 +642,20 @@ class Analyzer {
         this.walkStatements(statement.body, this.enterBlock(statement, state));
         break;
       }
+      case 'Match': {
+        this.walkExpression(statement.value, state);
+        for (const kase of statement.cases || []) {
+          for (const label of kase.labels || []) this.walkExpression(label, state);
+          this.walkStatements(kase.body, this.enterBlock(statement, state));
+        }
+        this.walkStatements(statement.else, this.enterBlock(statement, state));
+        break;
+      }
+      case 'Defer':
+        this.walkStatements(statement.body, this.enterBlock(statement, state));
+        break;
+      case 'FakeDecl':
+        break;
       case 'Return':
         if (state.funcDepth === 0) {
           this.report('FX307', statement.loc, '`return` is only valid inside a function.', { length: 6 });
@@ -733,6 +764,11 @@ class Analyzer {
         if (this.bodyYields(statement.then, state) || this.bodyYields(statement.else, state)) {
           return true;
         }
+      } else if (statement.type === 'Match') {
+        for (const kase of statement.cases || []) {
+          if (this.bodyYields(kase.body, state)) return true;
+        }
+        if (this.bodyYields(statement.else, state)) return true;
       }
     }
     return false;
