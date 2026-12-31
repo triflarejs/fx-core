@@ -1290,7 +1290,7 @@ when greenFlag {
 }
 `;
   const formatted = formatSource(source, 'main.tfx');
-  assert.match(formatted, /let player = \{ "high score": 100, name: "Ada"/);
+  assert.match(formatted, /let player = \{\n {4}"high score": 100,\n {4}name: "Ada",/);
   assert.equal(formatSource(formatted, 'main.tfx'), formatted);
 
   const files = [
