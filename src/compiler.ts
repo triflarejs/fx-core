@@ -12,6 +12,9 @@ import { optionalFeatureForExtension } from './feature-registry.js';
 import { COMMENT_HEIGHT, COMMENT_WIDTH, layoutTarget } from './layout.js';
 import { md5hex, imageSize, wavInfo, detectFormat } from './sb3.js';
 import { createSourceMap, recordBlockLocation, type SourceMap } from './source-map.js';
+import { nowMs } from './timing.js';
+import { sha256 } from './sha256.js';
+import { projectRelativePath } from './project-files.js';
 import type {
   Catalog,
   CatalogEntry,
@@ -78,6 +81,17 @@ function blankSvg(width: number, height: number, fill = false): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${rect}</svg>`;
 }
 
+/** Short stable hash used inside generated IDs. */
+function idHash(value: string, length = 8): string {
+  return sha256(value).slice(0, length);
+}
+
+function randomSuffix(): string {
+  return Math.floor(Math.random() * 0x1000000)
+    .toString(16)
+    .padStart(6, '0');
+}
+
 interface VarInfo {
   kind: string;
   id?: string;
@@ -113,6 +127,7 @@ class Context {
   bodyItems: Node[] = [];
   targetName = '';
   sprite?: Node;
+  defaultHelper: string | null = null;
 
   constructor(compiler: Compiler, target: ProjectTarget, isStage: boolean) {
     this.compiler = compiler;
@@ -132,14 +147,20 @@ class Context {
     if (this.vars.has(name)) return { ...(this.vars.get(name) as VarInfo), kind: 'var' };
     if (this.lists.has(name)) return { ...(this.lists.get(name) as VarInfo), kind: 'list' };
     const global = this.compiler.globals.get(name);
-    if (global) return { ...global, kind: global.kind };
+    if (global) {
+      if (!this.isStage) this.compiler.recordGlobalDependency(String(global.kind), name);
+      return { ...global, kind: global.kind };
+    }
     return null;
   }
 
   resolveList(name: string): VarInfo | null {
     if (this.lists.has(name)) return this.lists.get(name) as VarInfo;
     const global = this.compiler.globals.get(name);
-    if (global && global.kind === 'list') return global;
+    if (global && global.kind === 'list') {
+      if (!this.isStage) this.compiler.recordGlobalDependency('list', name);
+      return global;
+    }
     return null;
   }
 }
@@ -160,7 +181,62 @@ export interface CompilerOptions {
   file?: string;
   /** Use deterministic ids. Defaults to true. False gives random ids. */
   stableIds?: boolean;
+  /** Internal timing callback used by compileProject. */
+  recordTiming?: (stage: string, durationMs: number, target?: string) => void;
+  /** Internal seed so one random broadcast ID is shared across targets. */
+  seedBroadcasts?: Record<string, string>;
 }
+
+/** Serializable interface of one global variable or list. */
+export interface GlobalInterfaceEntry {
+  kind: 'var' | 'list';
+  id: string;
+  name: string;
+  value: any;
+  cloud?: boolean;
+}
+
+/** One asset path a target reads during compilation. */
+export interface AssetDependency {
+  file: string | null;
+  path: string;
+  hash: string;
+}
+
+export interface TargetBroadcast {
+  name: string;
+  id: string;
+}
+
+export type CompileTargetSpec = { kind: 'stage' } | { kind: 'sprite'; sprite: Node };
+
+/** The complete output of compiling one stage or one merged sprite. */
+export interface CompiledTargetResult {
+  kind: 'stage' | 'sprite';
+  name: string;
+  target: ProjectTarget;
+  assets: Map<string, Uint8Array>;
+  sourceMap: SourceMap;
+  globals: GlobalInterfaceEntry[];
+  broadcasts: TargetBroadcast[];
+  monitors: any[];
+  warnings: string[];
+  requiredExtensions: string[];
+  extensionsUsed: string[];
+  globalDependencies: string[];
+  assetDependencies: AssetDependency[];
+}
+
+interface CatalogMetadata {
+  opcodeExtensions: Map<string, string>;
+  dynamicNextOpcodes: Set<string>;
+  runOnlyOpcodes: Set<string>;
+}
+
+// One merged catalog and one metadata set are shared by every target compiler
+// in a project. Layout also caches its measurements by catalog identity.
+const mergedCatalogCache = new WeakMap<Catalog, Catalog>();
+const catalogMetadataCache = new WeakMap<Catalog, CatalogMetadata>();
 
 export class Compiler {
   projectConfig: ProjectConfig;
@@ -179,12 +255,18 @@ export class Compiler {
   monitors: any[];
   globals: Map<string, VarInfo>;
   broadcasts: Map<string, string>;
-  varCounter: number;
-  broadcastCounter: number;
+  usedBroadcastNames: Set<string>;
   stableIds: boolean;
-  idCounter: number;
+  targetScope: string;
+  targetScopeToken: string;
+  idCounters: Map<string, number>;
+  globalDependencies: Set<string>;
+  assetDependencyMap: Map<string, AssetDependency>;
   sourceMap: SourceMap;
   currentLoc: any;
+  deferScopes: Node[][][];
+  tempCounter: number;
+  recordTiming: ((stage: string, durationMs: number, target?: string) => void) | null;
   ctx!: Context;
   stageContext!: Context;
   stageCtx!: Context;
@@ -198,10 +280,22 @@ export class Compiler {
     runMode = false,
     file = '<input>',
     stableIds = true,
+    recordTiming = undefined,
+    seedBroadcasts = undefined,
   }: CompilerOptions = {}) {
     this.projectConfig = project || {};
     this.loadAsset = loadAsset || null;
-    this.catalog = catalog ? { ...CATALOG, ...catalog } : CATALOG;
+    if (catalog && Object.keys(catalog).length > 0) {
+      const cached = mergedCatalogCache.get(catalog);
+      if (cached) {
+        this.catalog = cached;
+      } else {
+        this.catalog = { ...CATALOG, ...catalog };
+        mergedCatalogCache.set(catalog, this.catalog);
+      }
+    } else {
+      this.catalog = CATALOG;
+    }
     this.extensionUrls = extensionUrls;
     this.configuredExtensions = new Set(configuredExtensions.map(String));
     this.runMode = Boolean(runMode);
@@ -210,46 +304,78 @@ export class Compiler {
     /** @type {string[]} Non-fatal problems worth surfacing to the user. */
     this.warnings = [];
 
-    // opcode -> extension id, derived from the (merged) catalog. This lets
-    // synthesized extension blocks declare an id that isn't inferable from
-    // the opcode prefix alone.
-    this.opcodeExtensions = new Map();
-    for (const entry of Object.values(this.catalog)) {
-      if (entry && entry.extension && entry.opcode) this.opcodeExtensions.set(entry.opcode, entry.extension);
+    // Derived catalog data is cached by catalog identity so compiling one
+    // target at a time does not rescan the catalog for every sprite.
+    let metadata = catalogMetadataCache.get(this.catalog);
+    if (!metadata) {
+      const opcodeExtensions = new Map<string, string>();
+      const dynamicNextOpcodes = new Set<string>();
+      const runOnlyOpcodes = new Set<string>();
+      for (const entry of Object.values(this.catalog)) {
+        if (entry && entry.extension && entry.opcode) opcodeExtensions.set(entry.opcode, entry.extension);
+        if (entry && entry.dynamicNext && entry.opcode) dynamicNextOpcodes.add(entry.opcode);
+        if (entry && entry.runOnly && entry.opcode) runOnlyOpcodes.add(entry.opcode);
+      }
+      metadata = { opcodeExtensions, dynamicNextOpcodes, runOnlyOpcodes };
+      catalogMetadataCache.set(this.catalog, metadata);
     }
-
-    // Opcodes whose next-statement connection only exists once a mutation asks
-    // for it (PenguinMod's loop nub), derived from the merged catalog.
-    this.dynamicNextOpcodes = new Set();
-    this.runOnlyOpcodes = new Set();
-    for (const entry of Object.values(this.catalog)) {
-      if (entry && entry.dynamicNext && entry.opcode) this.dynamicNextOpcodes.add(entry.opcode);
-      if (entry && entry.runOnly && entry.opcode) this.runOnlyOpcodes.add(entry.opcode);
-    }
+    this.opcodeExtensions = metadata.opcodeExtensions;
+    this.dynamicNextOpcodes = metadata.dynamicNextOpcodes;
+    this.runOnlyOpcodes = metadata.runOnlyOpcodes;
 
     this.assets = new Map(); // md5ext -> Uint8Array
     this.monitors = [];
     this.globals = new Map(); // name -> {kind:'var'|'list', id, name, cloud?, value?}
-    this.broadcasts = new Map(); // name -> id
-    this.varCounter = 0;
-    this.broadcastCounter = 0;
+    this.broadcasts = new Map(seedBroadcasts ? Object.entries(seedBroadcasts) : []); // name -> id
+    this.usedBroadcastNames = new Set();
     this.stableIds = stableIds !== false;
-    this.idCounter = 0;
+    this.targetScope = 'stage';
+    this.targetScopeToken = idHash('stage', 12);
+    this.idCounters = new Map();
+    this.globalDependencies = new Set();
+    this.assetDependencyMap = new Map();
     this.sourceMap = createSourceMap();
     this.currentLoc = null;
+    this.deferScopes = [];
+    this.tempCounter = 0;
+    this.recordTiming = recordTiming ?? null;
+  }
+
+  private timed<T>(stage: string, run: () => T, target?: string): T {
+    if (!this.recordTiming) return run();
+    const start = nowMs();
+    try {
+      return run();
+    } finally {
+      this.recordTiming(stage, nowMs() - start, target);
+    }
   }
 
   // ------------------------------------------------------------- utilities
 
-  /** Per-compile id source. Stable by default; random when asked. */
+  private timingTarget(ctx: Context): string {
+    return ctx.isStage ? 'stage' : `sprite:${ctx.target.name}`;
+  }
+
+  /** Set the ID namespace and optionally reset its counter. */
+  setTargetScope(scope: string, resetCounter = false): void {
+    this.targetScope = scope;
+    this.targetScopeToken = idHash(scope, 12);
+    if (resetCounter) this.idCounters.set(scope, 0);
+  }
+
+  /** Per-target id source. Stable by default; random when asked. */
   uid(prefix = 'b'): string {
-    this.idCounter += 1;
-    const counter = this.idCounter.toString(16);
-    if (this.stableIds) return `${prefix}_${counter}`;
-    const rand = Math.floor(Math.random() * 0x1000000)
-      .toString(16)
-      .padStart(6, '0');
-    return `${prefix}_${counter}_${rand}`;
+    const scope = this.targetScope || 'stage';
+    const counter = (this.idCounters.get(scope) ?? 0) + 1;
+    this.idCounters.set(scope, counter);
+    if (this.stableIds) return `${prefix}_${this.targetScopeToken}_${counter.toString(36)}`;
+    return `${prefix}_${this.targetScopeToken}_${counter.toString(36)}_${randomSuffix()}`;
+  }
+
+  /** Record one global symbol read by a non-stage target. */
+  recordGlobalDependency(kind: string, name: string): void {
+    this.globalDependencies.add(`${kind}:${name}`);
   }
 
   fail(message: string, loc?: any): never {
@@ -266,8 +392,10 @@ export class Compiler {
     return loc.line != null ? `${loc.file}:${loc.line}` : loc.file;
   }
 
-  newVarId(): string {
-    return `v${(++this.varCounter).toString(36)}`;
+  /** Variable/list IDs depend on scope, kind and name, not declaration order. */
+  newVarId(scope = this.targetScope, kind = 'var', name = ''): string {
+    const token = idHash(`${scope}\0${kind}\0${name}`, 12);
+    return this.stableIds ? `v_${token}` : `v_${token}_${randomSuffix()}`;
   }
 
   registerAsset(buffer: Uint8Array, format: string): { assetId: string; md5ext: string; dataFormat: string } {
@@ -278,7 +406,7 @@ export class Compiler {
   }
 
   declareGlobal(kind: string, name: string, extra: Record<string, unknown> = {}): VarInfo {
-    const id = this.newVarId();
+    const id = this.newVarId('stage', kind, name);
     const info = { kind, id, name, ...extra };
     this.globals.set(name, info);
     return info;
@@ -286,15 +414,166 @@ export class Compiler {
 
   broadcast(name: string): string {
     const clean = String(name);
+    this.usedBroadcastNames.add(clean);
     if (!this.broadcasts.has(clean)) {
-      this.broadcasts.set(clean, this.uid('bc'));
+      const token = idHash(`broadcast\0${clean}`, 16);
+      this.broadcasts.set(clean, this.stableIds ? `bc_${token}` : `bc_${token}_${randomSuffix()}`);
     }
     return this.broadcasts.get(clean) as string;
   }
 
   // --------------------------------------------------------------- entry
 
+  /** Convert the current global table to a deterministic serializable list. */
+  private globalInterfaceEntries(): GlobalInterfaceEntry[] {
+    return [...this.globals.values()]
+      .map((info) => ({
+        kind: (info.kind === 'list' ? 'list' : 'var') as 'var' | 'list',
+        id: String(info.id),
+        name: String(info.name),
+        value: info.kind === 'list' ? (Array.isArray(info.value) ? [...info.value] : []) : (info.value ?? 0),
+        cloud: Boolean(info.cloud),
+      }))
+      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  }
+
+  /** Extension IDs touched by one target's blocks and required features. */
+  private extensionsForTarget(target: ProjectTarget): string[] {
+    const extensions = new Set<string>();
+    for (const block of Object.values(target.blocks)) {
+      if (this.runOnlyOpcodes.has(block.opcode) || block.opcode === 'fxRun_discard') continue;
+      const ext = this.opcodeExtensions.get(block.opcode) || extensionForOpcode(block.opcode);
+      if (ext) extensions.add(ext);
+    }
+    for (const id of this.requiredExtensions.keys()) extensions.add(id);
+    return [...extensions].sort();
+  }
+
   /**
+   * Emit standalone comments that belong to one target.
+   * Stage receives unmatched comments and explicit stage comments.
+   */
+  emitStandaloneCommentsForTarget(ast: Node, ctx: Context): void {
+    const standalone = ast.standaloneComments || [];
+    if (standalone.length === 0) return;
+    const spriteNames = new Set((ast.sprites ?? []).map((sprite: any) => String(sprite.name)));
+    for (const comment of standalone) {
+      const targetName = comment.target != null ? String(comment.target) : null;
+      if (ctx.isStage) {
+        const belongsToSprite = !comment.stage && targetName != null && spriteNames.has(targetName);
+        if (!belongsToSprite) this.addWorkspaceComment(ctx, comment.text);
+      } else if (!comment.stage && targetName === ctx.target.name) {
+        this.addWorkspaceComment(ctx, comment.text);
+      }
+    }
+  }
+
+  /**
+   * Compile one stage or one fully merged sprite using the existing project
+   * extension set. Project-level assembly runs separately.
+   */
+  compileTarget(ast: Node, spec: CompileTargetSpec, globalsInput: GlobalInterfaceEntry[] = []): CompiledTargetResult {
+    return this.compileTargetUnit(ast, spec, globalsInput, true);
+  }
+
+  private compileTargetUnit(
+    ast: Node,
+    spec: CompileTargetSpec,
+    globalsInput: GlobalInterfaceEntry[],
+    resetBroadcasts: boolean,
+  ): CompiledTargetResult {
+    const isStage = spec.kind === 'stage';
+    const targetName = isStage ? 'Stage' : String(spec.sprite.name);
+    const timingName = isStage ? 'stage' : `sprite:${targetName}`;
+    const scope = isStage ? 'stage' : `sprite:${targetName}`;
+
+    this.setTargetScope(scope, true);
+    this.tempCounter = 0;
+    this.deferScopes = [];
+    this.sourceMap = createSourceMap();
+    this.currentLoc = null;
+    this.requiredExtensions = new Map();
+    this.warnings = [];
+    this.assets = new Map();
+    this.monitors = [];
+    this.globals = new Map();
+    this.globalDependencies = new Set();
+    this.assetDependencyMap = new Map();
+    this.usedBroadcastNames = new Set();
+    if (resetBroadcasts) this.broadcasts = new Map();
+
+    let ctx: Context;
+    if (isStage) {
+      ctx = this.timed(
+        'declarations',
+        () => {
+          const stageItems = [...(ast.stage ? ast.stage.body : []), ...ast.topItems];
+          this.stageContext = new Context(this, this.makeTarget(null, true), true);
+          this.stageCtx = this.buildTargetContext(this.stageContext, stageItems, 'Stage');
+          return this.stageCtx;
+        },
+        timingName,
+      );
+    } else {
+      for (const entry of globalsInput) {
+        this.globals.set(entry.name, {
+          kind: entry.kind,
+          id: entry.id,
+          name: entry.name,
+          value: entry.value,
+          cloud: Boolean(entry.cloud),
+        });
+      }
+      ctx = this.timed(
+        'declarations',
+        () => {
+          const target = this.makeTarget(targetName, false);
+          const built = this.buildTargetContext(new Context(this, target, false), spec.sprite.body, targetName);
+          built.sprite = spec.sprite;
+          return built;
+        },
+        timingName,
+      );
+    }
+
+    this.ctx = ctx;
+    this.timed('scripts', () => this.emitTargetScripts(ctx), timingName);
+    this.timed('mutations', () => this.applyDynamicNextMutations(ctx), timingName);
+    this.timed(
+      'comments',
+      () => {
+        this.emitStandaloneCommentsForTarget(ast, ctx);
+        if (isStage) {
+          const configText = configComment(this.projectConfig);
+          if (configText) this.addWorkspaceComment(ctx, configText, { width: 350, height: 170 });
+        }
+      },
+      timingName,
+    );
+    this.timed('layout', () => layoutTarget(ctx.target, this.catalog), timingName);
+    this.validateRequiredExtensions();
+
+    return {
+      kind: isStage ? 'stage' : 'sprite',
+      name: isStage ? 'Stage' : targetName,
+      target: ctx.target,
+      assets: this.assets,
+      sourceMap: this.sourceMap,
+      globals: isStage ? this.globalInterfaceEntries() : [],
+      broadcasts: [...this.usedBroadcastNames].sort().map((name) => ({ name, id: this.broadcast(name) })),
+      monitors: [...this.monitors],
+      warnings: [...this.warnings],
+      requiredExtensions: [...this.requiredExtensions.keys()].sort(),
+      extensionsUsed: this.extensionsForTarget(ctx.target),
+      globalDependencies: [...this.globalDependencies].sort(),
+      assetDependencies: [...this.assetDependencyMap.values()].sort((left, right) =>
+        `${left.file ?? ''}\0${left.path}` < `${right.file ?? ''}\0${right.path}` ? -1 : 1,
+      ),
+    };
+  }
+
+  /**
+   * Compile a whole merged project through the same target path as the cache.
    * @param ast Program node
    */
   compile(ast: Node): {
@@ -302,58 +581,19 @@ export class Compiler {
     assets: Map<string, Uint8Array>;
     sourceMap: SourceMap;
   } {
-    this.sourceMap = createSourceMap();
-    this.currentLoc = null;
-    const stageDecl = ast.stage;
-    const stageItems = [...(stageDecl ? stageDecl.body : []), ...ast.topItems];
-
-    this.stageContext = new Context(this, this.makeTarget(null, true), true);
-
-    const contexts = [];
-    this.stageCtx = this.buildTargetContext(this.stageContext, stageItems, 'Stage');
-    contexts.push(this.stageCtx);
-
+    this.broadcasts = new Map();
+    const results: CompiledTargetResult[] = [];
+    const stage = this.compileTargetUnit(ast, { kind: 'stage' }, [], false);
+    results.push(stage);
     for (const sprite of ast.sprites) {
-      const target = this.makeTarget(sprite.name, false);
-      const ctx = this.buildTargetContext(new Context(this, target, false), sprite.body, sprite.name);
-      ctx.sprite = sprite;
-      contexts.push(ctx);
+      results.push(this.compileTargetUnit(ast, { kind: 'sprite', sprite }, stage.globals, false));
     }
-
-    // Pass 2: emit scripts (hats + function bodies).
-    for (const ctx of contexts) {
-      this.ctx = ctx;
-      this.emitTargetScripts(ctx);
-    }
-
-    // Pass 3: editor-only connection state. "Next" links are wired up as the
-    // stacks are emitted, so blocks whose next-statement connection is dynamic
-    // can only be given their mutation once every stack is complete.
-    for (const ctx of contexts) this.applyDynamicNextMutations(ctx);
-
-    // Source comments that could not sit on a block become workspace comments.
-    this.emitStandaloneComments(ast, contexts);
-
-    // The config comment is a workspace comment too. Emit it before layout so
-    // it is positioned with the rest instead of floating at its old spot.
-    const configText = configComment(this.projectConfig);
-    if (configText)
-      this.addWorkspaceComment(this.stageCtx, configText, {
-        width: 350,
-        height: 170,
-      });
-
-    // Pass 4: pack the scripts like the editor's clean up tool. Sizes depend on
-    // the complete block tree, so this has to run after every stack exists.
-    for (const ctx of contexts) layoutTarget(ctx.target, this.catalog);
-
-    this.validateRequiredExtensions();
-
-    return {
-      project: this.assembleProject(contexts),
-      assets: this.assets,
-      sourceMap: this.sourceMap,
-    };
+    const warnings = results.flatMap((result) => result.warnings);
+    const assembled = this.timed('assemble', () => this.assembleCompiledProject(results), undefined);
+    this.warnings = warnings;
+    this.assets = assembled.assets;
+    this.sourceMap = assembled.sourceMap;
+    return assembled;
   }
 
   /**
@@ -549,9 +789,13 @@ export class Compiler {
       }
       value = this.constValue(decl.init, ctx);
     }
+    const scope = global ? 'stage' : `sprite:${ctx.targetName}`;
+    const id = this.newVarId(scope, 'var', decl.name);
+    if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+      this.fail(`Generated variable id collision for ${JSON.stringify(decl.name)}`, decl.loc);
     const info = {
       kind: 'var',
-      id: this.newVarId(),
+      id,
       name: decl.name,
       cloud: !!decl.cloud,
       value,
@@ -590,9 +834,13 @@ export class Compiler {
       );
     }
     const items = decl.items.map((expr: Node) => String(this.constValue(expr, ctx)));
+    const scope = ctx.isStage ? 'stage' : `sprite:${ctx.targetName}`;
+    const id = this.newVarId(scope, 'list', decl.name);
+    if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+      this.fail(`Generated list id collision for ${JSON.stringify(decl.name)}`, decl.loc);
     const info = {
       kind: 'list',
-      id: this.newVarId(),
+      id,
       name: decl.name,
       value: items,
       loc: decl.loc,
@@ -720,7 +968,13 @@ export class Compiler {
   readAsset(filePath: string, loc?: any): Uint8Array {
     if (!this.loadAsset) this.fail(`Cannot load asset ${JSON.stringify(filePath)}: no asset loader configured`, loc);
     try {
-      return this.loadAsset(filePath, loc);
+      const buffer = this.loadAsset(filePath, loc);
+      const file = loc && loc.file ? projectRelativePath(String(loc.file)) : null;
+      const key = `${file ?? ''}\0${filePath}`;
+      if (!this.assetDependencyMap.has(key)) {
+        this.assetDependencyMap.set(key, { file, path: String(filePath), hash: sha256(buffer) });
+      }
+      return buffer;
     } catch (err) {
       this.fail(`Unable to read asset ${JSON.stringify(filePath)}: ${(err as Error).message}`, loc);
     }
@@ -786,7 +1040,7 @@ export class Compiler {
     this.attachNodeComments(ctx, decl, id);
     // re-parent any inputs that referenced this hat
     this.reparentInputs(ctx, id, inputs);
-    const first = this.newStack(ctx, decl.body, id);
+    const first = this.emitBodyWithDefers(ctx, decl.body, id);
     if (first) ctx.target.blocks[id].next = first;
     return id;
   }
@@ -801,6 +1055,7 @@ export class Compiler {
     this.attachNodeComments(ctx, decl, defId);
 
     const protoId = this.uid('proto');
+    if (Object.hasOwn(ctx.target.blocks, protoId)) this.fail(`Generated prototype id collision: ${protoId}`, decl.loc);
     const protoInputs: Record<string, any> = {};
     for (let i = 0; i < fn.params.length; i++) {
       const param = fn.params[i];
@@ -839,9 +1094,12 @@ export class Compiler {
     const scope = new Map();
     for (const param of fn.params) scope.set(param.name, param);
     ctx.paramScopes.push(scope);
-    const first = this.newStack(ctx, decl.body, defId);
-    ctx.paramScopes.pop();
-    if (first) ctx.target.blocks[defId].next = first;
+    try {
+      const first = this.emitBodyWithDefers(ctx, decl.body, defId);
+      if (first) ctx.target.blocks[defId].next = first;
+    } finally {
+      ctx.paramScopes.pop();
+    }
   }
 
   // ------------------------------------------------------------- comments
@@ -859,6 +1117,7 @@ export class Compiler {
     const block = ctx.target.blocks[blockId];
     if (!block) return;
     const id = this.uid('c');
+    if (Object.hasOwn(ctx.target.comments, id)) this.fail(`Generated comment id collision: ${id}`, node.loc);
     block.comment = id;
     ctx.target.comments[id] = {
       blockId,
@@ -881,6 +1140,7 @@ export class Compiler {
    */
   addWorkspaceComment(ctx: Context, text: string, { width = COMMENT_WIDTH, height = COMMENT_HEIGHT } = {}) {
     const id = this.uid('c');
+    if (Object.hasOwn(ctx.target.comments, id)) this.fail(`Generated comment id collision: ${id}`);
     ctx.target.comments[id] = {
       blockId: null,
       x: null,
@@ -924,6 +1184,8 @@ export class Compiler {
 
   addBlock(ctx: Context, opts: any): string {
     const id = this.uid();
+    if (Object.hasOwn(ctx.target.blocks, id))
+      this.fail(`Generated block id collision: ${id}`, opts.loc ?? this.currentLoc);
     const block: ProjectBlock = {
       opcode: opts.opcode,
       next: opts.next || null,
@@ -947,9 +1209,10 @@ export class Compiler {
     let first = null;
     let prev = null;
     for (const statement of statements) {
-      if (prev != null && this.blockEndsScript(ctx, prev)) {
+      const prevTail = prev != null ? this.lastStackBlock(ctx, prev) : null;
+      if (prevTail != null && this.blockEndsScript(ctx, prevTail)) {
         this.fail(
-          `No statements can follow ${this.terminalDescription(ctx, prev)}; ` +
+          `No statements can follow ${this.terminalDescription(ctx, prevTail)}; ` +
             'nothing can connect below a block that ends the script',
           statement.loc,
         );
@@ -967,12 +1230,245 @@ export class Compiler {
         first = id;
         ctx.target.blocks[id].parent = parentId;
       } else {
-        ctx.target.blocks[prev].next = id;
-        ctx.target.blocks[id].parent = prev;
+        const tail = this.lastStackBlock(ctx, prev as string);
+        ctx.target.blocks[tail].next = id;
+        ctx.target.blocks[id].parent = tail;
       }
       prev = id;
     }
     return first;
+  }
+
+  /** Last block in a top-level next chain. */
+  lastStackBlock(ctx: Context, first: string): string {
+    let last = first;
+    const seen = new Set<string>();
+    while (ctx.target.blocks[last]?.next && !seen.has(last)) {
+      seen.add(last);
+      last = ctx.target.blocks[last].next as string;
+    }
+    return last;
+  }
+
+  /** Private target variable used for lowering control-flow values. */
+  createTempVar(ctx: Context, label: string): { name: string; id: string } {
+    let name: string;
+    const taken = (candidate: string) =>
+      ctx.vars.has(candidate) ||
+      ctx.lists.has(candidate) ||
+      this.globals.has(candidate) ||
+      Object.values(ctx.target.variables).some((entry: any) => Array.isArray(entry) && entry[0] === candidate);
+    do {
+      this.tempCounter += 1;
+      name = `__fx_${label}_${this.tempCounter}`;
+    } while (taken(name));
+    const id = this.newVarId(this.targetScope || 'stage', 'var', name);
+    if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+      this.fail(`Generated temporary variable id collision for ${name}`);
+    ctx.target.variables[id] = [name, 0];
+    return { name, id };
+  }
+
+  /** Statements for a set of defers, newest first. */
+  cleanupStatements(cleanups: Node[][]): Node[] {
+    const out: Node[] = [];
+    for (let index = cleanups.length - 1; index >= 0; index -= 1) out.push(...(cleanups[index] ?? []));
+    return out;
+  }
+
+  /** Reject cleanup constructs that would stop or redirect the script. */
+  validateDeferCleanup(ctx: Context, statements: Node[], rootLoc: any): void {
+    const visit = (statement: any) => {
+      if (!statement) return;
+      if (statement.type === 'Return') this.fail('defer cleanup cannot contain `return`', statement.loc ?? rootLoc);
+      if (statement.type === 'Defer')
+        this.fail('defer cleanup cannot contain another `defer`', statement.loc ?? rootLoc);
+      if (statement.type === 'BlockCall' && ['control.stop', 'control.deleteThisClone'].includes(statement.name))
+        this.fail(`defer cleanup cannot call ${statement.name}()`, statement.loc ?? rootLoc);
+      if (statement.type === 'If') {
+        for (const item of statement.then ?? []) visit(item);
+        for (const item of statement.else ?? []) visit(item);
+      } else if (['Repeat', 'While', 'Forever', 'BlockCall', 'Match'].includes(statement.type)) {
+        if (statement.type === 'BlockCall') {
+          for (const item of statement.body ?? []) visit(item);
+          for (const item of statement.else ?? []) visit(item);
+        } else if (statement.type === 'Match') {
+          for (const kase of statement.cases ?? []) for (const item of kase.body ?? []) visit(item);
+          for (const item of statement.else ?? []) visit(item);
+        } else {
+          for (const item of statement.body ?? []) visit(item);
+        }
+      }
+    };
+    for (const statement of statements ?? []) visit(statement);
+    void ctx;
+  }
+
+  /** Separate direct defers from normal statements in a script or function. */
+  extractDefers(ctx: Context, statements: Node[]): { statements: Node[]; cleanups: Node[][] } {
+    const normal: Node[] = [];
+    const cleanups: Node[][] = [];
+    for (const statement of statements ?? []) {
+      if (statement.type === 'Defer') {
+        this.validateDeferCleanup(ctx, statement.body ?? [], statement.loc);
+        cleanups.push(statement.body ?? []);
+      } else {
+        normal.push(statement);
+      }
+    }
+    return { statements: normal, cleanups };
+  }
+
+  appendCleanups(ctx: Context, first: string | null, parentId: string | null, cleanups: Node[][]): string | null {
+    const cleanup = this.cleanupStatements(cleanups);
+    if (cleanup.length === 0) return first;
+    const last = first ? this.lastStackBlock(ctx, first) : null;
+    if (last && this.blockEndsScript(ctx, last)) return first;
+    this.deferScopes.push([]);
+    try {
+      const tailFirst = this.newStack(ctx, cleanup, last ?? parentId);
+      if (!tailFirst) return first;
+      if (last) {
+        ctx.target.blocks[last].next = tailFirst;
+        ctx.target.blocks[tailFirst].parent = last;
+        return first;
+      }
+      return tailFirst;
+    } finally {
+      this.deferScopes.pop();
+    }
+  }
+
+  /** Compile a script/function body with its direct defer cleanup. */
+  emitBodyWithDefers(ctx: Context, body: Node[], parentId: string | null): string | null {
+    const { statements, cleanups } = this.extractDefers(ctx, body);
+    this.deferScopes.push(cleanups);
+    try {
+      const first = this.newStack(ctx, statements, parentId);
+      return this.appendCleanups(ctx, first, parentId, cleanups);
+    } finally {
+      this.deferScopes.pop();
+    }
+  }
+
+  matchLabelNode(node: Node, loc: any): Node {
+    if (node.type === 'Number' || node.type === 'String' || node.type === 'Boolean') return node;
+    if (node.type === 'Unary' && node.op === '-' && node.operand?.type === 'Number')
+      return { type: 'Number', value: -Number(node.operand.value), loc: node.loc ?? loc };
+    this.fail('match case labels must be constant numbers, strings, or booleans', node.loc ?? loc);
+  }
+
+  buildMatchCases(ctx: Context, node: Node, temp: { name: string; id: string }, index: number): string {
+    const kase = node.cases[index];
+    const last = index === node.cases.length - 1;
+    const hasElse = node.else != null;
+    const alternate = !last || hasElse;
+    const id = this.addBlock(ctx, {
+      opcode: alternate ? 'control_if_else' : 'control_if',
+      loc: kase.loc,
+    });
+    const tempExpr = {
+      type: 'Identifier',
+      name: temp.name,
+      segments: [temp.name],
+      loc: kase.loc,
+    };
+    let cond: Node | null = null;
+    for (const label of kase.labels ?? []) {
+      const literal = this.matchLabelNode(label, kase.loc);
+      const eq: Node = { type: 'Binary', op: '==', left: tempExpr, right: literal, loc: label.loc ?? kase.loc };
+      cond = cond ? { type: 'Binary', op: 'or', left: cond, right: eq, loc: label.loc ?? kase.loc } : eq;
+    }
+    ctx.target.blocks[id].inputs.CONDITION = this.booleanInput(ctx, cond, id);
+    const thenFirst = this.newStack(ctx, kase.body ?? [], id);
+    if (thenFirst) ctx.target.blocks[id].inputs.SUBSTACK = [2, thenFirst];
+    if (!last) {
+      const next = this.buildMatchCases(ctx, node, temp, index + 1);
+      ctx.target.blocks[id].inputs.SUBSTACK2 = [2, next];
+      ctx.target.blocks[next].parent = id;
+    } else if (hasElse) {
+      const elseFirst = this.newStack(ctx, node.else ?? [], id);
+      if (elseFirst) ctx.target.blocks[id].inputs.SUBSTACK2 = [2, elseFirst];
+    }
+    return id;
+  }
+
+  compileMatch(ctx: Context, node: Node): string {
+    const temp = this.createTempVar(ctx, 'match');
+    const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+    ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+    ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+    this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+    ctx.vars.set(temp.name, { kind: 'var', id: temp.id, name: temp.name, value: 0 });
+    let chain: string;
+    try {
+      chain = this.buildMatchCases(ctx, node, temp, 0);
+    } finally {
+      ctx.vars.delete(temp.name);
+    }
+    ctx.target.blocks[setBlock].next = chain;
+    ctx.target.blocks[chain].parent = setBlock;
+    return setBlock;
+  }
+
+  /** Lazily add the private helper used by `??`. */
+  defaultHelperName(ctx: Context, loc: any): string {
+    if (ctx.defaultHelper) return ctx.defaultHelper;
+    let name = '__fx_default';
+    let suffix = 1;
+    while (ctx.funcs.has(name)) {
+      suffix += 1;
+      name = `__fx_default_${suffix}`;
+    }
+    const idNode = (value: string): Node => ({
+      type: 'Identifier',
+      name: value,
+      segments: [value],
+      loc,
+    });
+    const decl: Node = {
+      type: 'FunctionDecl',
+      name,
+      params: [
+        { name: 'value', boolean: false, type: null, loc },
+        { name: 'fallback', boolean: false, type: null, loc },
+      ],
+      returns: true,
+      warp: true,
+      body: [
+        {
+          type: 'If',
+          cond: {
+            type: 'Binary',
+            op: '>',
+            left: {
+              type: 'Call',
+              name: 'operators.length',
+              segments: ['operators', 'length'],
+              args: [idNode('value')],
+              loc,
+            },
+            right: { type: 'Number', value: 0, loc },
+            loc,
+          },
+          then: [{ type: 'Return', value: idNode('value'), loc }],
+          else: null,
+          loc,
+        },
+        { type: 'Return', value: idNode('fallback'), loc },
+      ],
+      loc,
+    };
+    const savedDefers = this.deferScopes;
+    this.deferScopes = [];
+    try {
+      this.declareFunction(ctx, decl);
+      this.emitFunction(ctx, decl);
+    } finally {
+      this.deferScopes = savedDefers;
+    }
+    ctx.defaultHelper = name;
+    return name;
   }
 
   /**
@@ -1019,6 +1515,14 @@ export class Compiler {
           return this.compileAssign(ctx, node);
         case 'If':
           return this.compileIf(ctx, node);
+        case 'Match':
+          return this.compileMatch(ctx, node);
+        case 'Defer':
+          this.fail('defer must be directly inside a script or function body', node.loc);
+          break;
+        case 'FakeDecl':
+          this.fail('fake is only valid in test files', node.loc);
+          break;
         case 'Repeat':
           return this.compileRepeat(ctx, node);
         case 'While':
@@ -1221,11 +1725,58 @@ export class Compiler {
   }
 
   compileReturn(ctx: Context, node: any): any {
-    const id = this.addBlock(ctx, { opcode: 'procedures_return' });
-    ctx.target.blocks[id].inputs.return = node.value
-      ? this.buildInputForSpec({ type: 'any' }, node.value, id)
-      : [1, [10, '']];
-    return id;
+    const scope = this.deferScopes[this.deferScopes.length - 1];
+    const cleanups = scope && scope.length ? scope : [];
+    if (cleanups.length === 0) {
+      const id = this.addBlock(ctx, { opcode: 'procedures_return' });
+      ctx.target.blocks[id].inputs.return = node.value
+        ? this.buildInputForSpec({ type: 'any' }, node.value, id)
+        : [1, [10, '']];
+      return id;
+    }
+
+    let first: string | null = null;
+    let last: string | null = null;
+    let returnInput: any = [1, [10, '']];
+    if (node.value) {
+      const temp = this.createTempVar(ctx, 'return');
+      const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+      ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+      ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+      this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+      first = setBlock;
+      last = setBlock;
+      returnInput = [3, [12, temp.name, temp.id], [10, '']];
+    }
+
+    const cleanup = this.cleanupStatements(cleanups);
+    if (cleanup.length) {
+      this.deferScopes.push([]);
+      try {
+        const cleanupFirst = this.newStack(ctx, cleanup, last);
+        if (cleanupFirst) {
+          if (last) {
+            ctx.target.blocks[last].next = cleanupFirst;
+            ctx.target.blocks[cleanupFirst].parent = last;
+          } else {
+            first = cleanupFirst;
+          }
+          last = this.lastStackBlock(ctx, cleanupFirst);
+        }
+      } finally {
+        this.deferScopes.pop();
+      }
+    }
+
+    const retId = this.addBlock(ctx, { opcode: 'procedures_return', loc: node.loc });
+    ctx.target.blocks[retId].inputs.return = returnInput;
+    if (last) {
+      ctx.target.blocks[last].next = retId;
+      ctx.target.blocks[retId].parent = last;
+    } else {
+      first = retId;
+    }
+    return first as string;
   }
 
   // -------------------------------------------------------- call dispatch
@@ -2022,6 +2573,21 @@ export class Compiler {
 
   emitBinary(ctx: Context, node: Node): any {
     switch (node.op) {
+      case '??': {
+        const helper = this.defaultHelperName(ctx, node.loc);
+        const result = this.emitCall(
+          ctx,
+          {
+            type: 'Call',
+            name: helper,
+            segments: [helper],
+            args: [node.left, node.right],
+            loc: node.loc,
+          },
+          null,
+        );
+        return { k: 'block', id: result.id, kind: 'reporter' };
+      }
       case 'and':
         return {
           k: 'block',
@@ -2166,19 +2732,48 @@ export class Compiler {
     }
   }
 
-  assembleProject(contexts: Context[]): ProjectJson {
-    const targets = [];
+  /**
+   * Assemble project JSON from independently compiled target results.
+   * This always runs fresh, including for fully cached builds.
+   */
+  assembleCompiledProject(results: CompiledTargetResult[]): {
+    project: ProjectJson;
+    assets: Map<string, Uint8Array>;
+    sourceMap: SourceMap;
+  } {
+    const targets: ProjectTarget[] = [];
     const extensions = new Set<string>();
+    const assets = new Map<string, Uint8Array>();
+    const broadcasts = new Map<string, string>();
+    const monitors: any[] = [];
+    const sourceMap = createSourceMap();
+    const seenBlockIds = new Set<string>();
+    let stageTarget: ProjectTarget | null = null;
 
-    for (const ctx of contexts) {
-      const target = ctx.target;
-      if (target.isStage) {
-        // broadcasts live on the stage
-        for (const [name, id] of this.broadcasts) target.broadcasts[id] = name;
-        this.ensureStageAssets(target);
-      } else {
-        this.ensureSpriteAssets(target);
+    // Default costumes register into this.assets.
+    this.assets = assets;
+
+    for (const result of results) {
+      for (const [name, bytes] of result.assets) assets.set(name, bytes);
+      for (const blockId of Object.keys(result.target.blocks)) {
+        if (seenBlockIds.has(blockId)) this.fail(`Generated block id collision across targets: ${blockId}`);
+        seenBlockIds.add(blockId);
       }
+      for (const [blockId, location] of Object.entries(result.sourceMap.blocks)) {
+        sourceMap.blocks[blockId] = location;
+      }
+      if (result.kind === 'stage') monitors.push(...result.monitors);
+      for (const entry of result.broadcasts) broadcasts.set(entry.name, entry.id);
+
+      // Copy only the fields assembly changes so cached targets stay intact.
+      const target: ProjectTarget = {
+        ...result.target,
+        costumes: [...result.target.costumes],
+        sounds: [...result.target.sounds],
+        broadcasts: {},
+      };
+      if (target.isStage) this.ensureStageAssets(target);
+      else this.ensureSpriteAssets(target);
 
       for (const block of Object.values(target.blocks)) {
         // Run-only blocks execute in the headless runner, not through an
@@ -2187,7 +2782,18 @@ export class Compiler {
         const ext = this.opcodeExtensions.get(block.opcode) || extensionForOpcode(block.opcode);
         if (ext) extensions.add(ext);
       }
-      targets.push(this.serializeTarget(target));
+
+      const serialized = this.serializeTarget(target);
+      if (serialized.isStage) stageTarget = serialized;
+      targets.push(serialized);
+    }
+
+    if (stageTarget) {
+      for (const [name, id] of [...broadcasts.entries()].sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      )) {
+        stageTarget.broadcasts[id] = name;
+      }
     }
 
     // Sprites with an explicit layer keep it; others are ordered by declaration.
@@ -2201,7 +2807,7 @@ export class Compiler {
 
     const project: ProjectJson = {
       targets,
-      monitors: this.monitors,
+      monitors,
       extensions: Array.from(extensions).sort(),
       meta: { semver: '3.0.0', vm: '0.2.0', agent: '' },
     };
@@ -2218,7 +2824,7 @@ export class Compiler {
     project.extensions.sort();
     if (Object.keys(urls).length) project.extensionURLs = urls;
 
-    return project;
+    return { project, assets, sourceMap };
   }
 
   ensureStageAssets(target: ProjectTarget): void {

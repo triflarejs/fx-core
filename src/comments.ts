@@ -21,11 +21,13 @@ import type { Comment, Node, NodeSpan, Token } from './types.js';
 const BLOCK_OWNERS = new Set([
   'Assign',
   'BlockCall',
+  'Defer',
   'Delete',
   'Forever',
   'FunctionDecl',
   'HatDecl',
   'If',
+  'Match',
   'Repeat',
   'Return',
   'TempVarDecl',
@@ -274,6 +276,22 @@ function collectScopes(
       addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
       for (const child of item.body) collectScopes(child, scopes, target, stage, indexes, spans);
       break;
+    case 'Defer':
+      addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
+      for (const child of item.body) collectScopes(child, scopes, target, stage, indexes, spans);
+      break;
+    case 'Match': {
+      for (const kase of item.cases || []) {
+        const caseSpan = spans.get(kase) || {};
+        addScope(kase.body, caseSpan.bodyOpen, caseSpan.bodyClose, item, target, stage);
+        for (const child of kase.body) collectScopes(child, scopes, target, stage, indexes, spans);
+      }
+      if (span.elseOpen) {
+        addScope(item.else, span.elseOpen, span.elseClose, item, target, stage);
+      }
+      for (const child of item.else || []) collectScopes(child, scopes, target, stage, indexes, spans);
+      break;
+    }
     case 'BlockCall':
       if (item.body) {
         addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);

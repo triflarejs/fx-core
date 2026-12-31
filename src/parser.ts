@@ -144,8 +144,11 @@ class Parser {
       } else if (
         this.atIdent('test') &&
         this.peek(1).type === 'string' &&
-        this.peek(2).type === 'punct' &&
-        this.peek(2).value === '{'
+        ((this.peek(2).type === 'punct' && this.peek(2).value === '{') ||
+          (this.peek(2).type === 'ident' &&
+            this.peek(2).value === 'with' &&
+            this.peek(3).type === 'ident' &&
+            this.peek(3).value === 'seed'))
       ) {
         tests.push(this.parseTestDecl());
       } else if (this.atIdent('include') && this.peek(1).type === 'string') {
@@ -170,8 +173,79 @@ class Parser {
   parseTestDecl(): Node {
     const tok = this.expect('test');
     const name = this.expectType('string', 'a test name string').value;
+    let seed: number | null = null;
+    if (this.atIdent('with')) {
+      this.next();
+      if (!this.atIdent('seed')) this.fail('Expected "seed" after "with"');
+      this.next();
+      let sign = 1;
+      if (this.eat('-')) sign = -1;
+      const seedTok = this.expectType('number', 'a seed number');
+      seed = sign * Number(seedTok.value);
+      if (!Number.isFinite(seed)) this.fail('Test seed must be a finite number', seedTok);
+    }
     const { body, open, close } = this.parseBlockBody(true);
-    return this.span({ type: 'TestDecl', name, body, loc: tok }, open, close);
+    return this.span({ type: 'TestDecl', name, seed, body, loc: tok }, open, close);
+  }
+
+  /** `fake Target.block(name) returns expr;` — only valid in test files. */
+  parseFake(): Node {
+    const tok = this.expect('fake');
+    const name = this.parseQualifiedName();
+    this.expect('(');
+    const params: string[] = [];
+    if (!this.atPunct(')')) {
+      do {
+        params.push(this.expectIdent());
+      } while (this.eat(','));
+    }
+    this.expect(')');
+    let returns: Node | null = null;
+    if (this.atIdent('returns')) {
+      this.next();
+      returns = this.parseExpression();
+    }
+    this.expect(';');
+    return { type: 'FakeDecl', name: name.name, segments: name.segments, params, returns, loc: tok };
+  }
+
+  /** `defer { ... }` — direct cleanup for a script or function body. */
+  parseDefer(): Node {
+    const tok = this.expect('defer');
+    const { body, open, close } = this.parseBlockBody(true);
+    return this.span({ type: 'Defer', body, loc: tok }, open, close);
+  }
+
+  /** `match value { case a, b { ... } else { ... } }` */
+  parseMatch(): Node {
+    const tok = this.expect('match');
+    const value = this.parseExpression();
+    const open = this.expect('{');
+    const cases: Node[] = [];
+    while (this.atIdent('case')) {
+      const caseTok = this.next();
+      const labels: Node[] = [];
+      do {
+        labels.push(this.parseExpression());
+      } while (this.eat(','));
+      const block = this.parseBlockBody(true);
+      const caseNode: Node = { type: 'MatchCase', labels, body: block.body, loc: caseTok };
+      this.span(caseNode, block.open, block.close);
+      cases.push(caseNode);
+    }
+    let elseBody: Node[] | null = null;
+    let elseOpen: Token | null = null;
+    let elseClose: Token | null = null;
+    if (this.atIdent('else')) {
+      this.next();
+      const block = this.parseBlockBody(true);
+      elseBody = block.body;
+      elseOpen = block.open;
+      elseClose = block.close;
+    }
+    const close = this.expect('}');
+    if (cases.length === 0) this.fail('match needs at least one case', tok);
+    return this.span({ type: 'Match', value, cases, else: elseBody, loc: tok }, open, close, elseOpen, elseClose);
   }
 
   /** `expect <expression>[, "message"];` */
@@ -269,6 +343,14 @@ class Parser {
           break;
         case 'if':
           return this.parseIf();
+        case 'match':
+          return this.parseMatch();
+        case 'defer':
+          if (this.peek(1).type === 'punct' && this.peek(1).value === '{') return this.parseDefer();
+          break;
+        case 'fake':
+          if (this.peek(1).type === 'ident') return this.parseFake();
+          break;
         case 'repeat':
           return this.parseRepeat();
         case 'while':
@@ -676,11 +758,22 @@ class Parser {
   }
 
   parseOr(): Node {
-    let left = this.parseAnd();
+    let left = this.parseDefault();
     while (this.atIdent('or') || this.atPunct('||')) {
       this.next();
-      const right = this.parseAnd();
+      const right = this.parseDefault();
       left = { type: 'Binary', op: 'or', left, right, loc: left.loc };
+    }
+    return left;
+  }
+
+  /** `left ?? right`, tighter than `or` and looser than `and`. */
+  parseDefault(): Node {
+    let left = this.parseAnd();
+    while (this.atPunct('??')) {
+      this.next();
+      const right = this.parseAnd();
+      left = { type: 'Binary', op: '??', left, right, loc: left.loc };
     }
     return left;
   }
