@@ -8,7 +8,7 @@
 import { parse } from '../parser.js';
 import { ParseError } from '../errors.js';
 
-const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl']);
+const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl', 'FakeDecl']);
 
 /**
  * @param {string} source
@@ -32,7 +32,7 @@ export function parseTestFile(source: string, file = '<test>') {
   for (const item of ast.topItems) {
     if (!ALLOWED_TOP_LEVEL.has(item.type))
       throw new ParseError(
-        'Test files may only declare tests, shared variables and shared functions',
+        'Test files may only declare tests, shared variables, shared functions and fakes',
         locationOf(item),
       );
   }

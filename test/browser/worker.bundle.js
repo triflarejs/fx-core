@@ -4129,11 +4129,13 @@ __webpack_require__.d(__webpack_exports__, {
 const BLOCK_OWNERS = new Set([
     'Assign',
     'BlockCall',
+    'Defer',
     'Delete',
     'Forever',
     'FunctionDecl',
     'HatDecl',
     'If',
+    'Match',
     'Repeat',
     'Return',
     'TempVarDecl',
@@ -4348,6 +4350,25 @@ function collectScopes(item, scopes, target, stage, indexes, spans) {
             for (const child of item.body)
                 collectScopes(child, scopes, target, stage, indexes, spans);
             break;
+        case 'Defer':
+            addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
+            for (const child of item.body)
+                collectScopes(child, scopes, target, stage, indexes, spans);
+            break;
+        case 'Match': {
+            for (const kase of item.cases || []) {
+                const caseSpan = spans.get(kase) || {};
+                addScope(kase.body, caseSpan.bodyOpen, caseSpan.bodyClose, item, target, stage);
+                for (const child of kase.body)
+                    collectScopes(child, scopes, target, stage, indexes, spans);
+            }
+            if (span.elseOpen) {
+                addScope(item.else, span.elseOpen, span.elseClose, item, target, stage);
+            }
+            for (const child of item.else || [])
+                collectScopes(child, scopes, target, stage, indexes, spans);
+            break;
+        }
         case 'BlockCall':
             if (item.body) {
                 addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
@@ -4774,6 +4795,7 @@ class Context {
     bodyItems = [];
     targetName = '';
     sprite;
+    defaultHelper = null;
     constructor(compiler, target, isStage) {
         this.compiler = compiler;
         this.target = target;
@@ -4843,6 +4865,8 @@ class Compiler {
     assetDependencyMap;
     sourceMap;
     currentLoc;
+    deferScopes;
+    tempCounter;
     recordTiming;
     ctx;
     stageContext;
@@ -4904,6 +4928,8 @@ class Compiler {
         this.assetDependencyMap = new Map();
         this.sourceMap = _source_map_js__rspack_import_2.createSourceMap();
         this.currentLoc = null;
+        this.deferScopes = [];
+        this.tempCounter = 0;
         this.recordTiming = recordTiming ?? null;
     }
     timed(stage, run, target) {
@@ -5042,6 +5068,8 @@ class Compiler {
         const timingName = isStage ? 'stage' : `sprite:${targetName}`;
         const scope = isStage ? 'stage' : `sprite:${targetName}`;
         this.setTargetScope(scope, true);
+        this.tempCounter = 0;
+        this.deferScopes = [];
         this.sourceMap = _source_map_js__rspack_import_2.createSourceMap();
         this.currentLoc = null;
         this.requiredExtensions = new Map();
@@ -5551,7 +5579,7 @@ class Compiler {
         this.attachNodeComments(ctx, decl, id);
         // re-parent any inputs that referenced this hat
         this.reparentInputs(ctx, id, inputs);
-        const first = this.newStack(ctx, decl.body, id);
+        const first = this.emitBodyWithDefers(ctx, decl.body, id);
         if (first)
             ctx.target.blocks[id].next = first;
         return id;
@@ -5605,10 +5633,14 @@ class Compiler {
         for (const param of fn.params)
             scope.set(param.name, param);
         ctx.paramScopes.push(scope);
-        const first = this.newStack(ctx, decl.body, defId);
-        ctx.paramScopes.pop();
-        if (first)
-            ctx.target.blocks[defId].next = first;
+        try {
+            const first = this.emitBodyWithDefers(ctx, decl.body, defId);
+            if (first)
+                ctx.target.blocks[defId].next = first;
+        }
+        finally {
+            ctx.paramScopes.pop();
+        }
     }
     // ------------------------------------------------------------- comments
     /**
@@ -5718,8 +5750,9 @@ class Compiler {
         let first = null;
         let prev = null;
         for (const statement of statements) {
-            if (prev != null && this.blockEndsScript(ctx, prev)) {
-                this.fail(`No statements can follow ${this.terminalDescription(ctx, prev)}; ` +
+            const prevTail = prev != null ? this.lastStackBlock(ctx, prev) : null;
+            if (prevTail != null && this.blockEndsScript(ctx, prevTail)) {
+                this.fail(`No statements can follow ${this.terminalDescription(ctx, prevTail)}; ` +
                     'nothing can connect below a block that ends the script', statement.loc);
             }
             const id = this.compileStatement(ctx, statement);
@@ -5736,12 +5769,261 @@ class Compiler {
                 ctx.target.blocks[id].parent = parentId;
             }
             else {
-                ctx.target.blocks[prev].next = id;
-                ctx.target.blocks[id].parent = prev;
+                const tail = this.lastStackBlock(ctx, prev);
+                ctx.target.blocks[tail].next = id;
+                ctx.target.blocks[id].parent = tail;
             }
             prev = id;
         }
         return first;
+    }
+    /** Last block in a top-level next chain. */
+    lastStackBlock(ctx, first) {
+        let last = first;
+        const seen = new Set();
+        while (ctx.target.blocks[last]?.next && !seen.has(last)) {
+            seen.add(last);
+            last = ctx.target.blocks[last].next;
+        }
+        return last;
+    }
+    /** Private target variable used for lowering control-flow values. */
+    createTempVar(ctx, label) {
+        let name;
+        const taken = (candidate) => ctx.vars.has(candidate) ||
+            ctx.lists.has(candidate) ||
+            this.globals.has(candidate) ||
+            Object.values(ctx.target.variables).some((entry) => Array.isArray(entry) && entry[0] === candidate);
+        do {
+            this.tempCounter += 1;
+            name = `__fx_${label}_${this.tempCounter}`;
+        } while (taken(name));
+        const id = this.newVarId(this.targetScope || 'stage', 'var', name);
+        if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+            this.fail(`Generated temporary variable id collision for ${name}`);
+        ctx.target.variables[id] = [name, 0];
+        return { name, id };
+    }
+    /** Statements for a set of defers, newest first. */
+    cleanupStatements(cleanups) {
+        const out = [];
+        for (let index = cleanups.length - 1; index >= 0; index -= 1)
+            out.push(...(cleanups[index] ?? []));
+        return out;
+    }
+    /** Reject cleanup constructs that would stop or redirect the script. */
+    validateDeferCleanup(ctx, statements, rootLoc) {
+        const visit = (statement) => {
+            if (!statement)
+                return;
+            if (statement.type === 'Return')
+                this.fail('defer cleanup cannot contain `return`', statement.loc ?? rootLoc);
+            if (statement.type === 'Defer')
+                this.fail('defer cleanup cannot contain another `defer`', statement.loc ?? rootLoc);
+            if (statement.type === 'BlockCall' && ['control.stop', 'control.deleteThisClone'].includes(statement.name))
+                this.fail(`defer cleanup cannot call ${statement.name}()`, statement.loc ?? rootLoc);
+            if (statement.type === 'If') {
+                for (const item of statement.then ?? [])
+                    visit(item);
+                for (const item of statement.else ?? [])
+                    visit(item);
+            }
+            else if (['Repeat', 'While', 'Forever', 'BlockCall', 'Match'].includes(statement.type)) {
+                if (statement.type === 'BlockCall') {
+                    for (const item of statement.body ?? [])
+                        visit(item);
+                    for (const item of statement.else ?? [])
+                        visit(item);
+                }
+                else if (statement.type === 'Match') {
+                    for (const kase of statement.cases ?? [])
+                        for (const item of kase.body ?? [])
+                            visit(item);
+                    for (const item of statement.else ?? [])
+                        visit(item);
+                }
+                else {
+                    for (const item of statement.body ?? [])
+                        visit(item);
+                }
+            }
+        };
+        for (const statement of statements ?? [])
+            visit(statement);
+        void ctx;
+    }
+    /** Separate direct defers from normal statements in a script or function. */
+    extractDefers(ctx, statements) {
+        const normal = [];
+        const cleanups = [];
+        for (const statement of statements ?? []) {
+            if (statement.type === 'Defer') {
+                this.validateDeferCleanup(ctx, statement.body ?? [], statement.loc);
+                cleanups.push(statement.body ?? []);
+            }
+            else {
+                normal.push(statement);
+            }
+        }
+        return { statements: normal, cleanups };
+    }
+    appendCleanups(ctx, first, parentId, cleanups) {
+        const cleanup = this.cleanupStatements(cleanups);
+        if (cleanup.length === 0)
+            return first;
+        const last = first ? this.lastStackBlock(ctx, first) : null;
+        if (last && this.blockEndsScript(ctx, last))
+            return first;
+        this.deferScopes.push([]);
+        try {
+            const tailFirst = this.newStack(ctx, cleanup, last ?? parentId);
+            if (!tailFirst)
+                return first;
+            if (last) {
+                ctx.target.blocks[last].next = tailFirst;
+                ctx.target.blocks[tailFirst].parent = last;
+                return first;
+            }
+            return tailFirst;
+        }
+        finally {
+            this.deferScopes.pop();
+        }
+    }
+    /** Compile a script/function body with its direct defer cleanup. */
+    emitBodyWithDefers(ctx, body, parentId) {
+        const { statements, cleanups } = this.extractDefers(ctx, body);
+        this.deferScopes.push(cleanups);
+        try {
+            const first = this.newStack(ctx, statements, parentId);
+            return this.appendCleanups(ctx, first, parentId, cleanups);
+        }
+        finally {
+            this.deferScopes.pop();
+        }
+    }
+    matchLabelNode(node, loc) {
+        if (node.type === 'Number' || node.type === 'String' || node.type === 'Boolean')
+            return node;
+        if (node.type === 'Unary' && node.op === '-' && node.operand?.type === 'Number')
+            return { type: 'Number', value: -Number(node.operand.value), loc: node.loc ?? loc };
+        this.fail('match case labels must be constant numbers, strings, or booleans', node.loc ?? loc);
+    }
+    buildMatchCases(ctx, node, temp, index) {
+        const kase = node.cases[index];
+        const last = index === node.cases.length - 1;
+        const hasElse = node.else != null;
+        const alternate = !last || hasElse;
+        const id = this.addBlock(ctx, {
+            opcode: alternate ? 'control_if_else' : 'control_if',
+            loc: kase.loc,
+        });
+        const tempExpr = {
+            type: 'Identifier',
+            name: temp.name,
+            segments: [temp.name],
+            loc: kase.loc,
+        };
+        let cond = null;
+        for (const label of kase.labels ?? []) {
+            const literal = this.matchLabelNode(label, kase.loc);
+            const eq = { type: 'Binary', op: '==', left: tempExpr, right: literal, loc: label.loc ?? kase.loc };
+            cond = cond ? { type: 'Binary', op: 'or', left: cond, right: eq, loc: label.loc ?? kase.loc } : eq;
+        }
+        ctx.target.blocks[id].inputs.CONDITION = this.booleanInput(ctx, cond, id);
+        const thenFirst = this.newStack(ctx, kase.body ?? [], id);
+        if (thenFirst)
+            ctx.target.blocks[id].inputs.SUBSTACK = [2, thenFirst];
+        if (!last) {
+            const next = this.buildMatchCases(ctx, node, temp, index + 1);
+            ctx.target.blocks[id].inputs.SUBSTACK2 = [2, next];
+            ctx.target.blocks[next].parent = id;
+        }
+        else if (hasElse) {
+            const elseFirst = this.newStack(ctx, node.else ?? [], id);
+            if (elseFirst)
+                ctx.target.blocks[id].inputs.SUBSTACK2 = [2, elseFirst];
+        }
+        return id;
+    }
+    compileMatch(ctx, node) {
+        const temp = this.createTempVar(ctx, 'match');
+        const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+        ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+        ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+        this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+        ctx.vars.set(temp.name, { kind: 'var', id: temp.id, name: temp.name, value: 0 });
+        let chain;
+        try {
+            chain = this.buildMatchCases(ctx, node, temp, 0);
+        }
+        finally {
+            ctx.vars.delete(temp.name);
+        }
+        ctx.target.blocks[setBlock].next = chain;
+        ctx.target.blocks[chain].parent = setBlock;
+        return setBlock;
+    }
+    /** Lazily add the private helper used by `??`. */
+    defaultHelperName(ctx, loc) {
+        if (ctx.defaultHelper)
+            return ctx.defaultHelper;
+        let name = '__fx_default';
+        let suffix = 1;
+        while (ctx.funcs.has(name)) {
+            suffix += 1;
+            name = `__fx_default_${suffix}`;
+        }
+        const idNode = (value) => ({
+            type: 'Identifier',
+            name: value,
+            segments: [value],
+            loc,
+        });
+        const decl = {
+            type: 'FunctionDecl',
+            name,
+            params: [
+                { name: 'value', boolean: false, type: null, loc },
+                { name: 'fallback', boolean: false, type: null, loc },
+            ],
+            returns: true,
+            warp: true,
+            body: [
+                {
+                    type: 'If',
+                    cond: {
+                        type: 'Binary',
+                        op: '>',
+                        left: {
+                            type: 'Call',
+                            name: 'operators.length',
+                            segments: ['operators', 'length'],
+                            args: [idNode('value')],
+                            loc,
+                        },
+                        right: { type: 'Number', value: 0, loc },
+                        loc,
+                    },
+                    then: [{ type: 'Return', value: idNode('value'), loc }],
+                    else: null,
+                    loc,
+                },
+                { type: 'Return', value: idNode('fallback'), loc },
+            ],
+            loc,
+        };
+        const savedDefers = this.deferScopes;
+        this.deferScopes = [];
+        try {
+            this.declareFunction(ctx, decl);
+            this.emitFunction(ctx, decl);
+        }
+        finally {
+            this.deferScopes = savedDefers;
+        }
+        ctx.defaultHelper = name;
+        return name;
     }
     /**
      * Whether a compiled block has no next-statement connection in the editor.
@@ -5790,6 +6072,14 @@ class Compiler {
                     return this.compileAssign(ctx, node);
                 case 'If':
                     return this.compileIf(ctx, node);
+                case 'Match':
+                    return this.compileMatch(ctx, node);
+                case 'Defer':
+                    this.fail('defer must be directly inside a script or function body', node.loc);
+                    break;
+                case 'FakeDecl':
+                    this.fail('fake is only valid in test files', node.loc);
+                    break;
                 case 'Repeat':
                     return this.compileRepeat(ctx, node);
                 case 'While':
@@ -5980,11 +6270,58 @@ class Compiler {
         return id;
     }
     compileReturn(ctx, node) {
-        const id = this.addBlock(ctx, { opcode: 'procedures_return' });
-        ctx.target.blocks[id].inputs.return = node.value
-            ? this.buildInputForSpec({ type: 'any' }, node.value, id)
-            : [1, [10, '']];
-        return id;
+        const scope = this.deferScopes[this.deferScopes.length - 1];
+        const cleanups = scope && scope.length ? scope : [];
+        if (cleanups.length === 0) {
+            const id = this.addBlock(ctx, { opcode: 'procedures_return' });
+            ctx.target.blocks[id].inputs.return = node.value
+                ? this.buildInputForSpec({ type: 'any' }, node.value, id)
+                : [1, [10, '']];
+            return id;
+        }
+        let first = null;
+        let last = null;
+        let returnInput = [1, [10, '']];
+        if (node.value) {
+            const temp = this.createTempVar(ctx, 'return');
+            const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+            ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+            ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+            this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+            first = setBlock;
+            last = setBlock;
+            returnInput = [3, [12, temp.name, temp.id], [10, '']];
+        }
+        const cleanup = this.cleanupStatements(cleanups);
+        if (cleanup.length) {
+            this.deferScopes.push([]);
+            try {
+                const cleanupFirst = this.newStack(ctx, cleanup, last);
+                if (cleanupFirst) {
+                    if (last) {
+                        ctx.target.blocks[last].next = cleanupFirst;
+                        ctx.target.blocks[cleanupFirst].parent = last;
+                    }
+                    else {
+                        first = cleanupFirst;
+                    }
+                    last = this.lastStackBlock(ctx, cleanupFirst);
+                }
+            }
+            finally {
+                this.deferScopes.pop();
+            }
+        }
+        const retId = this.addBlock(ctx, { opcode: 'procedures_return', loc: node.loc });
+        ctx.target.blocks[retId].inputs.return = returnInput;
+        if (last) {
+            ctx.target.blocks[last].next = retId;
+            ctx.target.blocks[retId].parent = last;
+        }
+        else {
+            first = retId;
+        }
+        return first;
     }
     // -------------------------------------------------------- call dispatch
     /**
@@ -6730,6 +7067,17 @@ class Compiler {
     }
     emitBinary(ctx, node) {
         switch (node.op) {
+            case '??': {
+                const helper = this.defaultHelperName(ctx, node.loc);
+                const result = this.emitCall(ctx, {
+                    type: 'Call',
+                    name: helper,
+                    segments: [helper],
+                    args: [node.left, node.right],
+                    loc: node.loc,
+                }, null);
+                return { k: 'block', id: result.id, kind: 'reporter' };
+            }
             case 'and':
                 return {
                     k: 'block',
@@ -12239,6 +12587,7 @@ const PUNCTUATION = [
     '>=',
     '&&',
     '||',
+    '??',
     '{',
     '}',
     '(',
@@ -12533,6 +12882,11 @@ function staticValue(expr) {
         case 'Binary': {
             const left = staticValue(expr.left);
             const right = staticValue(expr.right);
+            if (expr.op === '??') {
+                if (left === null)
+                    return null;
+                return String(left) === '' ? right : left;
+            }
             if (expr.op === 'and') {
                 if (left !== null && !truthy(left))
                     return false;
@@ -12654,6 +13008,14 @@ function countStatements(statements) {
                 visit(statement.body);
                 visit(statement.else);
             }
+            else if (statement.type === 'Match') {
+                for (const kase of statement.cases || [])
+                    visit(kase.body);
+                visit(statement.else);
+            }
+            else if (statement.type === 'Defer') {
+                visit(statement.body);
+            }
         }
     };
     visit(statements);
@@ -12665,6 +13027,12 @@ function alwaysReturns(statements) {
         if (statement.type === 'Return')
             return true;
         if (statement.type === 'If' && statement.else && alwaysReturns(statement.then) && alwaysReturns(statement.else)) {
+            return true;
+        }
+        if (statement.type === 'Match' &&
+            statement.else &&
+            statement.cases.every((kase) => alwaysReturns(kase.body)) &&
+            alwaysReturns(statement.else)) {
             return true;
         }
     }
@@ -13046,6 +13414,21 @@ class Analyzer {
                 this.walkStatements(statement.body, this.enterBlock(statement, state));
                 break;
             }
+            case 'Match': {
+                this.walkExpression(statement.value, state);
+                for (const kase of statement.cases || []) {
+                    for (const label of kase.labels || [])
+                        this.walkExpression(label, state);
+                    this.walkStatements(kase.body, this.enterBlock(statement, state));
+                }
+                this.walkStatements(statement.else, this.enterBlock(statement, state));
+                break;
+            }
+            case 'Defer':
+                this.walkStatements(statement.body, this.enterBlock(statement, state));
+                break;
+            case 'FakeDecl':
+                break;
             case 'Return':
                 if (state.funcDepth === 0) {
                     this.report('FX307', statement.loc, '`return` is only valid inside a function.', { length: 6 });
@@ -13143,6 +13526,14 @@ class Analyzer {
                 if (this.bodyYields(statement.then, state) || this.bodyYields(statement.else, state)) {
                     return true;
                 }
+            }
+            else if (statement.type === 'Match') {
+                for (const kase of statement.cases || []) {
+                    if (this.bodyYields(kase.body, state))
+                        return true;
+                }
+                if (this.bodyYields(statement.else, state))
+                    return true;
             }
         }
         return false;
@@ -14913,8 +15304,11 @@ class Parser {
             }
             else if (this.atIdent('test') &&
                 this.peek(1).type === 'string' &&
-                this.peek(2).type === 'punct' &&
-                this.peek(2).value === '{') {
+                ((this.peek(2).type === 'punct' && this.peek(2).value === '{') ||
+                    (this.peek(2).type === 'ident' &&
+                        this.peek(2).value === 'with' &&
+                        this.peek(3).type === 'ident' &&
+                        this.peek(3).value === 'seed'))) {
                 tests.push(this.parseTestDecl());
             }
             else if (this.atIdent('include') && this.peek(1).type === 'string') {
@@ -14937,8 +15331,80 @@ class Parser {
     parseTestDecl() {
         const tok = this.expect('test');
         const name = this.expectType('string', 'a test name string').value;
+        let seed = null;
+        if (this.atIdent('with')) {
+            this.next();
+            if (!this.atIdent('seed'))
+                this.fail('Expected "seed" after "with"');
+            this.next();
+            let sign = 1;
+            if (this.eat('-'))
+                sign = -1;
+            const seedTok = this.expectType('number', 'a seed number');
+            seed = sign * Number(seedTok.value);
+            if (!Number.isFinite(seed))
+                this.fail('Test seed must be a finite number', seedTok);
+        }
         const { body, open, close } = this.parseBlockBody(true);
-        return this.span({ type: 'TestDecl', name, body, loc: tok }, open, close);
+        return this.span({ type: 'TestDecl', name, seed, body, loc: tok }, open, close);
+    }
+    /** `fake Target.block(name) returns expr;` — only valid in test files. */
+    parseFake() {
+        const tok = this.expect('fake');
+        const name = this.parseQualifiedName();
+        this.expect('(');
+        const params = [];
+        if (!this.atPunct(')')) {
+            do {
+                params.push(this.expectIdent());
+            } while (this.eat(','));
+        }
+        this.expect(')');
+        let returns = null;
+        if (this.atIdent('returns')) {
+            this.next();
+            returns = this.parseExpression();
+        }
+        this.expect(';');
+        return { type: 'FakeDecl', name: name.name, segments: name.segments, params, returns, loc: tok };
+    }
+    /** `defer { ... }` — direct cleanup for a script or function body. */
+    parseDefer() {
+        const tok = this.expect('defer');
+        const { body, open, close } = this.parseBlockBody(true);
+        return this.span({ type: 'Defer', body, loc: tok }, open, close);
+    }
+    /** `match value { case a, b { ... } else { ... } }` */
+    parseMatch() {
+        const tok = this.expect('match');
+        const value = this.parseExpression();
+        const open = this.expect('{');
+        const cases = [];
+        while (this.atIdent('case')) {
+            const caseTok = this.next();
+            const labels = [];
+            do {
+                labels.push(this.parseExpression());
+            } while (this.eat(','));
+            const block = this.parseBlockBody(true);
+            const caseNode = { type: 'MatchCase', labels, body: block.body, loc: caseTok };
+            this.span(caseNode, block.open, block.close);
+            cases.push(caseNode);
+        }
+        let elseBody = null;
+        let elseOpen = null;
+        let elseClose = null;
+        if (this.atIdent('else')) {
+            this.next();
+            const block = this.parseBlockBody(true);
+            elseBody = block.body;
+            elseOpen = block.open;
+            elseClose = block.close;
+        }
+        const close = this.expect('}');
+        if (cases.length === 0)
+            this.fail('match needs at least one case', tok);
+        return this.span({ type: 'Match', value, cases, else: elseBody, loc: tok }, open, close, elseOpen, elseClose);
     }
     /** `expect <expression>[, "message"];` */
     parseExpect() {
@@ -15024,6 +15490,16 @@ class Parser {
                     break;
                 case 'if':
                     return this.parseIf();
+                case 'match':
+                    return this.parseMatch();
+                case 'defer':
+                    if (this.peek(1).type === 'punct' && this.peek(1).value === '{')
+                        return this.parseDefer();
+                    break;
+                case 'fake':
+                    if (this.peek(1).type === 'ident')
+                        return this.parseFake();
+                    break;
                 case 'repeat':
                     return this.parseRepeat();
                 case 'while':
@@ -15417,11 +15893,21 @@ class Parser {
         return this.parseOr();
     }
     parseOr() {
-        let left = this.parseAnd();
+        let left = this.parseDefault();
         while (this.atIdent('or') || this.atPunct('||')) {
             this.next();
-            const right = this.parseAnd();
+            const right = this.parseDefault();
             left = { type: 'Binary', op: 'or', left, right, loc: left.loc };
+        }
+        return left;
+    }
+    /** `left ?? right`, tighter than `or` and looser than `and`. */
+    parseDefault() {
+        let left = this.parseAnd();
+        while (this.atPunct('??')) {
+            this.next();
+            const right = this.parseAnd();
+            left = { type: 'Binary', op: '??', left, right, loc: left.loc };
         }
         return left;
     }
@@ -20215,7 +20701,7 @@ __webpack_require__.d(__webpack_exports__, {
  */
 
 
-const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl']);
+const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl', 'FakeDecl']);
 /**
  * @param {string} source
  * @param {string} file
@@ -20229,7 +20715,7 @@ function parseTestFile(source, file = '<test>') {
         throw new _errors_js__rspack_import_1.ParseError(`Test files cannot declare sprites (found ${JSON.stringify(ast.sprites[0].name)})`, locationOf(ast.sprites[0]));
     for (const item of ast.topItems) {
         if (!ALLOWED_TOP_LEVEL.has(item.type))
-            throw new _errors_js__rspack_import_1.ParseError('Test files may only declare tests, shared variables and shared functions', locationOf(item));
+            throw new _errors_js__rspack_import_1.ParseError('Test files may only declare tests, shared variables, shared functions and fakes', locationOf(item));
     }
     return { file, tests: ast.tests, helpers: ast.topItems };
 }
@@ -20357,6 +20843,7 @@ function isTestPath(file, root, pattern = DEFAULT_TEST_PATTERN) {
 "./dist/test/runner.js"(__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
 __webpack_require__.r(__webpack_exports__);
 __webpack_require__.d(__webpack_exports__, {
+  GENERATOR_VERSION: () => (GENERATOR_VERSION),
   TEST_EXIT: () => (TEST_EXIT),
   TestError: () => (TestError),
   formatFailure: () => (formatFailure),
@@ -20436,6 +20923,26 @@ class ReturnSignal {
     constructor(value) {
         this.value = value;
     }
+}
+/** Generator algorithm version; replay depends on this exact sequence. */
+const GENERATOR_VERSION = 'mulberry32-v1';
+const GENERATED_LIMIT = 20;
+const DEFAULT_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+/** Copy generated and recorded values so later mutation cannot change reports. */
+function cloneValue(value) {
+    if (Array.isArray(value))
+        return value.map(cloneValue);
+    if (value && typeof value === 'object') {
+        const copy = {};
+        for (const [key, item] of Object.entries(value))
+            copy[key] = cloneValue(item);
+        return copy;
+    }
+    return value;
+}
+/** Whether a value behaves like a missing default for `??`. */
+function isMissingValue(value) {
+    return value === null || value === undefined || value === '';
 }
 /**
  * Deterministic pseudo-random source for a run.
@@ -20590,6 +21097,13 @@ function createScope({ vm, config, seed, capture, deadline, warnings, catalog, s
         progress: { ticks: 0 },
         vars: new Map(),
         functions: new Map(),
+        helperNames: new Set(),
+        fakes: new Map(),
+        wrappedPrimitives: new Map(),
+        compiledFakeHookInstalled: false,
+        originalPushThread: null,
+        generatorRandom: mulberry32(((seed | 0) ^ 0x9e3779b9) | 0),
+        generated: { version: GENERATOR_VERSION, count: 0, last: [] },
         broadcasts: new Set(),
         prompts: [],
         explicitFailure: null,
@@ -20642,6 +21156,905 @@ function childScope(scope) {
     // new cells, while assignments to existing test variables reach the caller.
     return { ...scope, vars: new Map(scope.vars) };
 }
+const TEST_ACTION_NAMES = new Set([
+    'reset',
+    'start',
+    'step',
+    'broadcast',
+    'broadcastAndWait',
+    'click',
+    'keyDown',
+    'keyUp',
+]);
+/** Whether an AST tree contains a test-only fake declaration. */
+function hasFakeDecl(value, seen = new Set()) {
+    if (!value || typeof value !== 'object' || seen.has(value))
+        return false;
+    seen.add(value);
+    if (Array.isArray(value))
+        return value.some((item) => hasFakeDecl(item, seen));
+    if (value.type === 'FakeDecl')
+        return true;
+    return Object.values(value).some((item) => hasFakeDecl(item, seen));
+}
+/** Canonical target name used by fake matching and state queries. */
+function fakeTargetName(target) {
+    if (!target)
+        return '';
+    if (target.isStage)
+        return 'Stage';
+    return String(target.getName?.() ?? target.name ?? '');
+}
+/** Match a target-specific fake by target id, falling back to its name. */
+function targetMatchesFake(fake, target) {
+    if (!target)
+        return false;
+    if (fake.targetId != null && target.id === fake.targetId)
+        return true;
+    return fake.targetName != null && fakeTargetName(target) === fake.targetName;
+}
+/** Parameter counts declared by a project procedure with this name. */
+function procedureArities(target, name) {
+    const arities = new Set();
+    const blocks = target?.blocks?._blocks ?? {};
+    for (const block of Object.values(blocks)) {
+        if (block.opcode !== 'procedures_definition' && block.opcode !== 'procedures_definition_return')
+            continue;
+        const protoId = inputBlockId(block.inputs?.custom_block);
+        const proto = typeof protoId === 'string' ? blocks[protoId] : null;
+        const mutation = proto?.mutation;
+        if (!mutation)
+            continue;
+        const proccode = String(mutation.proccode ?? '');
+        if (proccode !== name && !proccode.startsWith(`${name} `))
+            continue;
+        try {
+            const ids = JSON.parse(mutation.argumentids ?? '[]');
+            arities.add(Array.isArray(ids) ? ids.length : 0);
+        }
+        catch {
+            arities.add(0);
+        }
+    }
+    return [...arities];
+}
+/** Locate a fake by declared or canonical name. */
+function findFakeByName(scope, rawName) {
+    const name = String(rawName);
+    const fakes = [...scope.fakes.values()];
+    const exact = fakes.find((fake) => fake.declaredName === name || fake.canonicalName === name);
+    if (exact)
+        return exact;
+    const bare = fakes.filter((fake) => fake.procName === name || fake.blockName === name);
+    if (bare.length === 1)
+        return bare[0];
+    if (bare.length > 1) {
+        throw new TestError(`Fake name ${JSON.stringify(name)} is ambiguous; use the qualified name`, {
+            diagnostics: [{ file: null, line: null, column: null }],
+        });
+    }
+    const available = fakes.map((fake) => fake.declaredName);
+    throw new TestError(`No fake named ${JSON.stringify(name)}` + (available.length ? `. Declared fakes: ${available.join(', ')}` : ''), { diagnostics: [{ file: null, line: null, column: null }] });
+}
+/** Append one recorded fake call, copying values for reporting. */
+function recordFakeCall(fake, values) {
+    fake.calls.push(values.map(cloneValue));
+}
+/** Evaluate the synchronous expression allowed in a fake `returns`. */
+function evaluateFakeExprSync(node, scope) {
+    if (!node)
+        return 0;
+    switch (node.type) {
+        case 'Number':
+        case 'String':
+        case 'Boolean':
+            return node.value;
+        case 'Null':
+            return null;
+        case 'ArrayLiteral':
+            return (node.items ?? []).map((item) => evaluateFakeExprSync(item, scope));
+        case 'Identifier': {
+            if (scope.vars.has(node.name))
+                return scope.vars.get(node.name).value;
+            throw new TestError(`Unknown name ${JSON.stringify(node.name)} in fake return expression`, {
+                diagnostics: [locOf(node)],
+            });
+        }
+        case 'Member': {
+            const object = evaluateFakeExprSync(node.object, scope);
+            if (object == null || !(node.property in Object(object)))
+                throw new TestError(`Value has no property ${JSON.stringify(node.property)}`, { diagnostics: [locOf(node)] });
+            return object[node.property];
+        }
+        case 'Index': {
+            const object = evaluateFakeExprSync(node.object, scope);
+            const index = evaluateFakeExprSync(node.index, scope);
+            if (object == null || !(index in Object(object)))
+                throw new TestError(`Value has no index ${formatValue(index)}`, { diagnostics: [locOf(node)] });
+            return object[index];
+        }
+        case 'Unary': {
+            const value = evaluateFakeExprSync(node.operand, scope);
+            return node.op === 'not' ? !truthy(value) : -Number(value);
+        }
+        case 'Binary': {
+            if (node.op === 'and')
+                return truthy(evaluateFakeExprSync(node.left, scope)) && truthy(evaluateFakeExprSync(node.right, scope));
+            if (node.op === 'or')
+                return truthy(evaluateFakeExprSync(node.left, scope)) || truthy(evaluateFakeExprSync(node.right, scope));
+            const left = evaluateFakeExprSync(node.left, scope);
+            const right = evaluateFakeExprSync(node.right, scope);
+            if (node.op === '??')
+                return isMissingValue(left) ? right : left;
+            switch (node.op) {
+                case '==':
+                case '!=':
+                case '<':
+                case '<=':
+                case '>':
+                case '>=':
+                    return compareOperands(node.op, left, right);
+                case '+':
+                    return isNumeric(left) && isNumeric(right) ? Number(left) + Number(right) : String(left) + String(right);
+                case '-':
+                    return Number(left) - Number(right);
+                case '*':
+                    return Number(left) * Number(right);
+                case '/':
+                    return Number(right) === 0 ? Infinity : Number(left) / Number(right);
+                case '%': {
+                    const divisor = Number(right);
+                    if (divisor === 0)
+                        return NaN;
+                    const result = Number(left) % divisor;
+                    return result / divisor < 0 ? result + divisor : result;
+                }
+                default:
+                    throw new TestError(`Unsupported operator ${node.op} in fake return expression`, {
+                        diagnostics: [locOf(node)],
+                    });
+            }
+        }
+        case 'Call':
+            throw new TestError(`fake return expression cannot call ${JSON.stringify(node.name)}`, {
+                diagnostics: [locOf(node)],
+            });
+        default:
+            throw new TestError(`Unsupported expression ${node.type} in fake return expression`, {
+                diagnostics: [locOf(node)],
+            });
+    }
+}
+/** Bind fake parameters and evaluate its return expression. */
+function evaluateFakeResult(fake, values, scope) {
+    recordFakeCall(fake, values);
+    if (!fake.returns)
+        return 0;
+    const local = childScope(scope);
+    fake.params.forEach((param, index) => {
+        local.vars.set(param, { value: values[index] ?? 0 });
+    });
+    return evaluateFakeExprSync(fake.returns, local);
+}
+/** Evaluate arguments of a test fake call, then record and return its result. */
+async function callFakeExpression(node, fake, scope) {
+    const values = [];
+    for (const arg of node.args ?? [])
+        values.push(await evaluate(arg, scope));
+    return evaluateFakeResult(fake, values, scope);
+}
+/** Find a matching fake for a test-language call of the given kind. */
+function findTestFakeForCall(node, scope, kind) {
+    const segments = node.segments ?? String(node.name).split('.');
+    const matches = [];
+    let arityError = null;
+    for (const fake of scope.fakes.values()) {
+        if (fake.kind !== kind)
+            continue;
+        if (kind === 'procedure') {
+            let target = null;
+            let callName;
+            if (segments.length === 1) {
+                callName = segments[0];
+            }
+            else {
+                target = findCallTarget(scope.vm, segments[0]);
+                if (!target)
+                    continue;
+                callName = segments.slice(1).join('.');
+            }
+            if (fake.procName !== callName)
+                continue;
+            if (target && !targetMatchesFake(fake, target))
+                continue;
+            if (node.body || node.else)
+                throw new TestError(`Faked block ${JSON.stringify(node.name)} cannot take a body or else branch`, {
+                    diagnostics: [locOf(node)],
+                });
+            if ((node.args?.length ?? 0) !== fake.params.length) {
+                arityError ??= new TestError(`Fake ${JSON.stringify(fake.declaredName)} expects ${fake.params.length} argument(s), got ${node.args?.length ?? 0}`, { diagnostics: [locOf(node)] });
+                continue;
+            }
+            matches.push(fake);
+        }
+        else {
+            let blockName;
+            let callTarget = null;
+            if (segments.length === 2) {
+                blockName = node.name;
+            }
+            else if (segments.length === 3) {
+                blockName = `${segments[1]}.${segments[2]}`;
+                callTarget = findCallTarget(scope.vm, segments[0]);
+                if (!callTarget)
+                    continue;
+            }
+            else {
+                continue;
+            }
+            if (fake.blockName !== blockName)
+                continue;
+            if (fake.targetId != null && (!callTarget || !targetMatchesFake(fake, callTarget)))
+                continue;
+            if ((node.args?.length ?? 0) !== fake.params.length) {
+                arityError ??= new TestError(`Fake ${JSON.stringify(fake.declaredName)} expects ${fake.params.length} argument(s), got ${node.args?.length ?? 0}`, { diagnostics: [locOf(node)] });
+                continue;
+            }
+            if (node.body || node.else)
+                throw new TestError(`Faked block ${JSON.stringify(node.name)} cannot take a body or else branch`, {
+                    diagnostics: [locOf(node)],
+                });
+            matches.push(fake);
+        }
+    }
+    if (matches.length > 1) {
+        const specific = matches.filter((fake) => fake.targetId != null);
+        if (kind === 'catalog' && specific.length === 1)
+            return specific[0];
+        throw new TestError(`More than one fake matches ${JSON.stringify(node.name)}; qualify the call with a sprite name`, {
+            diagnostics: [locOf(node)],
+        });
+    }
+    if (matches.length === 1)
+        return matches[0];
+    if (arityError)
+        throw arityError;
+    return null;
+}
+/** Declare a fake in the current test scope. */
+function registerFake(node, scope) {
+    const name = String(node.name);
+    const segments = node.segments ?? name.split('.');
+    const params = (node.params ?? []).map(String);
+    const returns = node.returns ?? null;
+    if (segments[0] === 'state' || segments[0] === 'generate')
+        throw new TestError(`Cannot fake test-only helper ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+    if (scope.functions.has(name) ||
+        scope.helperNames?.has(name) ||
+        (segments.length === 1 && TEST_ACTION_NAMES.has(name)))
+        throw new TestError(`Cannot fake test helper or action ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+    let project = null;
+    let arityProblem = [];
+    if (segments.length >= 2) {
+        const target = findCallTarget(scope.vm, segments[0]);
+        if (target) {
+            const procName = segments.slice(1).join('.');
+            const procedure = findProcedure(target, procName, params.length);
+            if (procedure)
+                project = { target, procName, procedure };
+            else
+                arityProblem = procedureArities(target, procName);
+        }
+    }
+    else {
+        const found = [];
+        for (const target of procedureTargets(scope.vm)) {
+            const procedure = findProcedure(target, name, params.length);
+            if (procedure)
+                found.push({ target, procName: name, procedure });
+            else {
+                const arities = procedureArities(target, name);
+                if (arities.length)
+                    arityProblem = arities;
+            }
+        }
+        if (found.length > 1) {
+            const owners = found.map(({ target }) => fakeTargetName(target));
+            throw new TestError(`Fake ${JSON.stringify(name)} matches more than one target (${owners.join(', ')}); qualify it with the sprite name`, { diagnostics: [locOf(node)] });
+        }
+        if (found.length === 1)
+            project = found[0];
+    }
+    if (!project && arityProblem.length) {
+        throw new TestError(`Fake ${JSON.stringify(name)} declares ${params.length} parameter(s) but the project block expects ${arityProblem.join(' or ')}`, { diagnostics: [locOf(node)] });
+    }
+    let fake;
+    let key;
+    if (project) {
+        const targetName = fakeTargetName(project.target);
+        fake = {
+            kind: 'procedure',
+            node,
+            declaredName: name,
+            canonicalName: `${targetName}.${project.procName}`,
+            procName: project.procName,
+            target: project.target,
+            targetId: project.target.id,
+            targetName,
+            params,
+            returns,
+            calls: [],
+        };
+        key = `procedure|${project.target.id}|${project.procName}`;
+    }
+    else {
+        let blockName;
+        let target = null;
+        if (segments.length === 2) {
+            blockName = name;
+        }
+        else if (segments.length === 3) {
+            const targetName = segments[0];
+            target = findCallTarget(scope.vm, targetName);
+            if (!target)
+                throw new TestError(`No sprite named ${JSON.stringify(targetName)} in the project`, {
+                    diagnostics: [locOf(node)],
+                });
+            blockName = `${segments[1]}.${segments[2]}`;
+        }
+        else {
+            throw new TestError(`Cannot fake unknown block ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+        }
+        const entry = scope.catalog?.[blockName] ?? _catalog_js__rspack_import_0.CATALOG[blockName];
+        if (!entry || !entry.opcode || (entry.runOnly && !String(entry.opcode).startsWith('fxRun_'))) {
+            const available = availableProcedures(scope.vm);
+            throw new TestError(`Cannot fake unknown block ${JSON.stringify(name)}` +
+                (available.length ? `. Project blocks: ${available.join(', ')}` : ''), { diagnostics: [locOf(node)] });
+        }
+        if ((entry.kind ?? 'command') === 'hat')
+            throw new TestError(`${JSON.stringify(name)} is an event and cannot be faked`, { diagnostics: [locOf(node)] });
+        const fieldNames = Object.keys(entry.fields || {});
+        const inputNames = Object.keys(entry.inputs || {}).filter((key) => entry.inputs[key].type !== 'substack');
+        const positional = fieldNames.length + inputNames.length;
+        if (params.length !== positional)
+            throw new TestError(`Fake ${JSON.stringify(name)} declares ${params.length} parameter(s) but ${blockName} takes ${positional}`, { diagnostics: [locOf(node)] });
+        const canonicalName = target ? `${fakeTargetName(target)}.${blockName}` : blockName;
+        fake = {
+            kind: 'catalog',
+            node,
+            declaredName: name,
+            canonicalName,
+            blockName,
+            target,
+            targetId: target?.id ?? null,
+            targetName: target ? fakeTargetName(target) : null,
+            entry,
+            opcode: entry.opcode,
+            resultKind: entry.kind ?? 'command',
+            params,
+            returns,
+            calls: [],
+        };
+        key = `catalog|${target?.id ?? '*'}|${blockName}`;
+    }
+    if (scope.fakes.has(key) ||
+        [...scope.fakes.values()].some((existing) => existing.declaredName === name && existing.kind === fake.kind)) {
+        throw new TestError(`A fake for ${JSON.stringify(fake.canonicalName)} is already declared`, {
+            diagnostics: [locOf(node)],
+        });
+    }
+    scope.fakes.set(key, fake);
+    if (fake.kind === 'catalog') {
+        installCompiledFakeHook(scope);
+        installProcedureFakeWrapper(scope);
+        ensureCatalogFakeWrapper(scope, fake.opcode);
+        rewriteCatalogFakeBlocks(fake, scope);
+        refreshCompiledFakes(scope);
+    }
+    else {
+        installCompiledFakeHook(scope);
+        installProcedureFakeWrapper(scope);
+        refreshCompiledFakes(scope);
+    }
+}
+/**
+ * Rewrite matched project catalog blocks as calls to a synthetic procedure.
+ * The compiled-procedure hook then intercepts them without disabling the VM
+ * compiler, so real returning procedures keep working in the same script.
+ */
+function rewriteCatalogFakeBlocks(fake, scope) {
+    const targets = fake.target ? [fake.target] : procedureTargets(scope.vm);
+    fake.compiledProccodes = new Map();
+    for (const target of targets) {
+        const blocks = target?.blocks;
+        const map = blocks?._blocks;
+        if (!map)
+            continue;
+        const existing = [...scope.fakes.values()].find((item) => item !== fake && item.kind === 'catalog' && item.opcode === fake.opcode && item.targetId === target.id);
+        if (existing)
+            continue;
+        const matches = Object.values(map).filter((block) => block && !block.shadow && block.opcode === fake.opcode);
+        if (matches.length === 0)
+            continue;
+        const stub = createSyntheticFakeProcedure(target, fake);
+        fake.compiledProccodes.set(target.id, stub.proccode);
+        for (const block of matches)
+            rewriteCatalogBlockAsCall(target, block, fake, stub, scope);
+        if (typeof blocks.resetCache === 'function')
+            blocks.resetCache();
+    }
+}
+/** Add an empty returning procedure whose function is replaced by the hook. */
+function createSyntheticFakeProcedure(target, fake) {
+    const map = target.blocks._blocks;
+    const base = `fxFake_${fake.params.length}_${String(target.id).replace(/[^A-Za-z0-9_]/g, '_')}_${fake.proccodeCounter ?? 0}`;
+    let sequence = 1;
+    let proccode = `${base}${fake.params.map(() => ' %s').join('')}`;
+    const taken = (code) => Object.values(map).some((block) => block?.mutation?.proccode === code);
+    while (taken(proccode)) {
+        sequence += 1;
+        proccode = `${base}_${sequence}${fake.params.map(() => ' %s').join('')}`;
+    }
+    const uniqueId = (label) => {
+        let id = `fx_${label}_${sequence}`;
+        let suffix = 1;
+        while (map[id] || map[`proto_${id}`]) {
+            suffix += 1;
+            id = `fx_${label}_${sequence}_${suffix}`;
+        }
+        return id;
+    };
+    const defId = uniqueId('fake_def');
+    const protoId = `proto_${defId}`;
+    const argIds = [];
+    const protoInputs = {};
+    for (let index = 0; index < fake.params.length; index += 1) {
+        const argId = `arg${index}`;
+        argIds.push(argId);
+        const argBlockId = uniqueId(`fake_arg${index}`);
+        map[argBlockId] = {
+            id: argBlockId,
+            opcode: 'argument_reporter_string_number',
+            next: null,
+            parent: protoId,
+            inputs: {},
+            fields: { VALUE: { name: 'VALUE', value: fake.params[index], id: null } },
+            shadow: true,
+            topLevel: false,
+        };
+        protoInputs[argId] = { name: argId, block: argBlockId, shadow: argBlockId };
+    }
+    const returnShadowId = uniqueId('fake_ret_text');
+    const retId = uniqueId('fake_ret');
+    map[returnShadowId] = {
+        id: returnShadowId,
+        opcode: 'text',
+        next: null,
+        parent: retId,
+        inputs: {},
+        fields: { TEXT: { name: 'TEXT', value: '0' } },
+        shadow: true,
+        topLevel: false,
+    };
+    map[retId] = {
+        id: retId,
+        opcode: 'procedures_return',
+        next: null,
+        parent: defId,
+        inputs: { return: { name: 'return', block: returnShadowId, shadow: returnShadowId } },
+        fields: {},
+        shadow: false,
+        topLevel: false,
+    };
+    map[protoId] = {
+        id: protoId,
+        opcode: 'procedures_prototype',
+        next: null,
+        parent: defId,
+        inputs: protoInputs,
+        fields: {},
+        shadow: true,
+        topLevel: false,
+        mutation: {
+            tagName: 'mutation',
+            children: [],
+            proccode,
+            argumentids: JSON.stringify(argIds),
+            argumentnames: JSON.stringify(fake.params),
+            argumentdefaults: JSON.stringify(fake.params.map(() => '')),
+            warp: 'false',
+        },
+    };
+    map[defId] = {
+        id: defId,
+        opcode: 'procedures_definition',
+        next: retId,
+        parent: null,
+        inputs: { custom_block: { name: 'custom_block', block: protoId, shadow: protoId } },
+        fields: {},
+        shadow: false,
+        topLevel: true,
+        x: 500,
+        y: 500,
+    };
+    return { proccode, argIds };
+}
+/** Replace one project catalog block with the synthetic fake procedure call. */
+function rewriteCatalogBlockAsCall(target, block, fake, stub, scope) {
+    const map = target.blocks._blocks;
+    const originalInputs = block.inputs ?? {};
+    const originalFields = block.fields ?? {};
+    const inputs = {};
+    let localSequence = 0;
+    const shadowId = (label) => {
+        while (true) {
+            localSequence += 1;
+            const id = `${block.id}_fx${label}${localSequence}`;
+            if (!map[id])
+                return id;
+        }
+    };
+    let argIndex = 0;
+    const addArgument = (inputBlockId, shadow) => {
+        const argId = stub.argIds[argIndex];
+        argIndex += 1;
+        if (!argId)
+            return;
+        if (map[inputBlockId] && map[inputBlockId].parent !== block.id)
+            map[inputBlockId].parent = block.id;
+        inputs[argId] = { name: argId, block: inputBlockId, shadow };
+    };
+    for (const name of Object.keys(fake.entry.fields || {})) {
+        const field = originalFields[name];
+        let value;
+        if (field && typeof field === 'object' && 'value' in field)
+            value = field.value;
+        else if (Array.isArray(field))
+            value = field[0];
+        else
+            value = field ?? (Array.isArray(fake.entry.fields[name]) ? fake.entry.fields[name][0] : fake.entry.fields[name]);
+        const id = shadowId('field');
+        map[id] = {
+            id,
+            opcode: 'text',
+            next: null,
+            parent: block.id,
+            inputs: {},
+            fields: { TEXT: { name: 'TEXT', value: String(value ?? '') } },
+            shadow: true,
+            topLevel: false,
+        };
+        addArgument(id, id);
+    }
+    const inputNames = Object.keys(fake.entry.inputs || {}).filter((name) => fake.entry.inputs[name].type !== 'substack');
+    for (const name of inputNames) {
+        const original = originalInputs[name];
+        let inputBlockId = original?.block ?? original?.shadow;
+        let shadow = original?.shadow ?? inputBlockId;
+        if (!inputBlockId) {
+            inputBlockId = shadowId('input');
+            shadow = inputBlockId;
+            map[inputBlockId] = {
+                id: inputBlockId,
+                opcode: 'text',
+                next: null,
+                parent: block.id,
+                inputs: {},
+                fields: { TEXT: { name: 'TEXT', value: String(fake.entry.inputs[name].default ?? '') } },
+                shadow: true,
+                topLevel: false,
+            };
+        }
+        addArgument(inputBlockId, shadow);
+    }
+    void scope;
+    block.opcode = 'procedures_call';
+    block.inputs = inputs;
+    block.fields = {};
+    block.mutation = {
+        tagName: 'mutation',
+        children: [],
+        proccode: stub.proccode,
+        argumentids: JSON.stringify(stub.argIds),
+        warp: 'false',
+    };
+}
+/**
+ * Compiled project procedures live in each thread's `procedures` map. Hook
+ * thread compilation so faked procedures are replaced there too, while
+ * keeping the compiler enabled for real returning procedures.
+ */
+function installCompiledFakeHook(scope) {
+    const runtime = scope.vm?.runtime;
+    if (!runtime || scope.compiledFakeHookInstalled)
+        return;
+    scope.compiledFakeHookInstalled = true;
+    const originalPushThread = runtime._pushThread;
+    if (typeof originalPushThread === 'function') {
+        scope.originalPushThread = originalPushThread;
+        runtime._pushThread = function (...args) {
+            const thread = originalPushThread.apply(this, args);
+            hookThreadForCompiledFakes(thread, scope);
+            return thread;
+        };
+    }
+    for (const thread of runtime.threads ?? [])
+        hookThreadForCompiledFakes(thread, scope);
+}
+/** Restore the runtime thread hook installed for compiled project fakes. */
+function restoreCompiledFakeHook(scope) {
+    const runtime = scope.vm?.runtime;
+    if (runtime && scope.originalPushThread)
+        runtime._pushThread = scope.originalPushThread;
+    scope.originalPushThread = null;
+}
+/** Wrap one thread's tryCompile so fakes are applied right after compilation. */
+function hookThreadForCompiledFakes(thread, scope) {
+    if (!thread || thread.__fxFakeHook) {
+        applyCompiledFakesToThread(thread, scope);
+        return;
+    }
+    thread.__fxFakeHook = true;
+    const originalTryCompile = thread.tryCompile;
+    if (typeof originalTryCompile === 'function') {
+        thread.tryCompile = function (...args) {
+            const result = originalTryCompile.apply(this, args);
+            applyCompiledFakesToThread(this, scope);
+            return result;
+        };
+    }
+    applyCompiledFakesToThread(thread, scope);
+}
+/** Apply current project-procedure fakes to existing compiled threads. */
+function refreshCompiledFakes(scope) {
+    for (const thread of scope.vm?.runtime?.threads ?? [])
+        hookThreadForCompiledFakes(thread, scope);
+}
+/** Replace matching compiled procedure functions on one thread. */
+function applyCompiledFakesToThread(thread, scope) {
+    const procedures = thread?.procedures;
+    if (!procedures)
+        return;
+    const target = thread.target;
+    for (const key of Object.keys(procedures)) {
+        if (!/^[ZW]/.test(key))
+            continue;
+        const proccode = key.slice(1);
+        const procName = proccode.split(/\s+/)[0] ?? '';
+        let fake = findRuntimeProcedureFake(scope, target, procName, null);
+        if (!fake) {
+            for (const item of scope.fakes.values()) {
+                if (item.kind === 'catalog' && item.compiledProccodes?.get(target?.id) === proccode) {
+                    fake = item;
+                    break;
+                }
+            }
+        }
+        if (!fake)
+            continue;
+        const original = procedures[key];
+        if (!original || original.__fxFakeWrapper)
+            continue;
+        const isGenerator = original?.constructor?.name === 'GeneratorFunction';
+        let wrapper;
+        if (isGenerator) {
+            wrapper = function* (...values) {
+                yield* [];
+                return evaluateFakeResult(fake, values, scope);
+            };
+        }
+        else {
+            wrapper = function (...values) {
+                return evaluateFakeResult(fake, values, scope);
+            };
+        }
+        wrapper.__fxFakeWrapper = true;
+        procedures[key] = wrapper;
+    }
+}
+/** Install one wrapper around the interpreter primitive for project procedures. */
+function installProcedureFakeWrapper(scope) {
+    const runtime = scope.vm?.runtime;
+    const primitives = runtime?._primitives;
+    if (!primitives || typeof primitives.procedures_call !== 'function' || scope.wrappedPrimitives.has('procedures_call'))
+        return;
+    const original = primitives.procedures_call;
+    primitives.procedures_call = function (...callArgs) {
+        const [args, util] = callArgs;
+        const mutation = args?.mutation ?? {};
+        const proccode = String(mutation.proccode ?? '').trim();
+        const procName = proccode.split(/\s+/)[0] ?? '';
+        const values = procedureRuntimeArgs(args);
+        const fake = findRuntimeProcedureFake(scope, util?.target, procName, values.length);
+        if (fake)
+            return evaluateFakeResult(fake, values, scope);
+        return original.apply(this, callArgs);
+    };
+    scope.wrappedPrimitives.set('procedures_call', original);
+}
+/** Positional arguments passed to an interpreter `procedures_call`. */
+function procedureRuntimeArgs(args) {
+    let argIds = [];
+    try {
+        const parsed = JSON.parse(args?.mutation?.argumentids ?? '[]');
+        if (Array.isArray(parsed))
+            argIds = parsed;
+    }
+    catch {
+        argIds = [];
+    }
+    if (argIds.length)
+        return argIds.map((id) => args?.[id]);
+    return Object.keys(args ?? {})
+        .filter((key) => /^arg\d+$/.test(key))
+        .sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))
+        .map((key) => args[key]);
+}
+/** Find a fake matching a project procedure call (arity null ignores arity). */
+function findRuntimeProcedureFake(scope, target, name, arity) {
+    for (const fake of scope.fakes.values()) {
+        if (fake.kind !== 'procedure')
+            continue;
+        if (fake.procName !== name)
+            continue;
+        if (arity != null && fake.params.length !== arity)
+            continue;
+        if (targetMatchesFake(fake, target))
+            return fake;
+    }
+    return null;
+}
+/** Install a wrapper around one interpreter catalog primitive. */
+function ensureCatalogFakeWrapper(scope, opcode) {
+    const runtime = scope.vm?.runtime;
+    const primitives = runtime?._primitives;
+    if (!primitives || typeof primitives[opcode] !== 'function' || scope.wrappedPrimitives.has(opcode))
+        return;
+    const original = primitives[opcode];
+    primitives[opcode] = function (...callArgs) {
+        const [args, util] = callArgs;
+        const fake = findRuntimeCatalogFake(scope, opcode, util?.target);
+        if (fake) {
+            const values = catalogRuntimePositional(fake, args);
+            return evaluateFakeResult(fake, values, scope);
+        }
+        return original.apply(this, callArgs);
+    };
+    scope.wrappedPrimitives.set(opcode, original);
+}
+/** Find a target-specific or generic catalog fake for an opcode. */
+function findRuntimeCatalogFake(scope, opcode, target) {
+    let generic = null;
+    for (const fake of scope.fakes.values()) {
+        if (fake.kind !== 'catalog' || fake.opcode !== opcode)
+            continue;
+        if (fake.targetId != null) {
+            if (targetMatchesFake(fake, target))
+                return fake;
+        }
+        else {
+            generic = fake;
+        }
+    }
+    return generic;
+}
+/** Positional values from an interpreted catalog primitive call. */
+function catalogRuntimePositional(fake, args) {
+    const entry = fake.entry;
+    const fieldNames = Object.keys(entry.fields || {});
+    const inputNames = Object.keys(entry.inputs || {}).filter((key) => entry.inputs[key].type !== 'substack');
+    return [...fieldNames, ...inputNames].map((name) => {
+        if (args && Object.prototype.hasOwnProperty.call(args, name))
+            return args[name];
+        if (entry.fields && Object.prototype.hasOwnProperty.call(entry.fields, name)) {
+            const declared = entry.fields[name];
+            return Array.isArray(declared) ? declared[0] : declared;
+        }
+        return entry.inputs?.[name]?.default ?? '';
+    });
+}
+/** Restore every interpreter primitive replaced for fakes. */
+function restoreFakeWrappers(scope) {
+    const primitives = scope.vm?.runtime?._primitives;
+    if (primitives) {
+        for (const [opcode, original] of scope.wrappedPrimitives)
+            primitives[opcode] = original;
+    }
+    scope.wrappedPrimitives.clear();
+}
+/** Remember one generated value, retaining only the latest entries. */
+function recordGenerated(scope, value) {
+    const generated = scope.generated;
+    generated.count += 1;
+    generated.last.push(cloneValue(value));
+    if (generated.last.length > GENERATED_LIMIT)
+        generated.last.shift();
+}
+/** Evaluate a `generate.*` expression using the test's independent stream. */
+async function generateValue(segments, node, scope) {
+    const name = segments.join('.');
+    const specs = {
+        integer: [2, 2],
+        number: [2, 2],
+        string: [2, 3],
+        boolean: [0, 0],
+        pick: [1, 1],
+    };
+    const spec = specs[name];
+    if (!spec) {
+        throw new TestError(`Unknown generator generate.${name || ''}`, { diagnostics: [locOf(node)] });
+    }
+    const count = node.args?.length ?? 0;
+    if (count < spec[0] || count > spec[1]) {
+        const expected = spec[0] === spec[1] ? `${spec[0]}` : `${spec[0]} to ${spec[1]}`;
+        throw new TestError(`generate.${name} expects ${expected} argument(s), got ${count}`, {
+            diagnostics: [locOf(node)],
+        });
+    }
+    const values = [];
+    for (const arg of node.args ?? [])
+        values.push(await evaluate(arg, scope));
+    const random = scope.generatorRandom;
+    let result;
+    switch (name) {
+        case 'integer': {
+            const low = Number(values[0]);
+            const high = Number(values[1]);
+            if (!Number.isFinite(low) || !Number.isFinite(high))
+                throw new TestError('generate.integer expects finite numbers', { diagnostics: [locOf(node)] });
+            const min = Math.ceil(low);
+            const max = Math.floor(high);
+            if (min > max)
+                throw new TestError('generate.integer needs min <= max', { diagnostics: [locOf(node)] });
+            result = min + Math.floor(random() * (max - min + 1));
+            break;
+        }
+        case 'number': {
+            const min = Number(values[0]);
+            const max = Number(values[1]);
+            if (!Number.isFinite(min) || !Number.isFinite(max))
+                throw new TestError('generate.number expects finite numbers', { diagnostics: [locOf(node)] });
+            if (min > max)
+                throw new TestError('generate.number needs min <= max', { diagnostics: [locOf(node)] });
+            result = min + random() * (max - min);
+            if (!Number.isFinite(result))
+                throw new TestError('generate.number range is too large', { diagnostics: [locOf(node)] });
+            break;
+        }
+        case 'string': {
+            const min = Number(values[0]);
+            const max = Number(values[1]);
+            if (!Number.isFinite(min) || !Number.isFinite(max) || !Number.isInteger(min) || !Number.isInteger(max))
+                throw new TestError('generate.string expects integer lengths', { diagnostics: [locOf(node)] });
+            if (min < 0 || max < min)
+                throw new TestError('generate.string needs 0 <= minLength <= maxLength', { diagnostics: [locOf(node)] });
+            if (max > 1024)
+                throw new TestError('generate.string max length is 1024', { diagnostics: [locOf(node)] });
+            const alphabet = values.length === 3 ? values[2] : DEFAULT_ALPHABET;
+            if (typeof alphabet !== 'string' || alphabet.length === 0)
+                throw new TestError('generate.string alphabet must be a non-empty string', { diagnostics: [locOf(node)] });
+            const chars = Array.from(alphabet);
+            const length = min + Math.floor(random() * (max - min + 1));
+            let text = '';
+            for (let index = 0; index < length; index += 1)
+                text += chars[Math.floor(random() * chars.length)];
+            result = text;
+            break;
+        }
+        case 'boolean':
+            result = random() < 0.5;
+            break;
+        case 'pick': {
+            const valuesList = values[0];
+            if (!Array.isArray(valuesList) || valuesList.length === 0)
+                throw new TestError('generate.pick expects a non-empty array', { diagnostics: [locOf(node)] });
+            result = valuesList[Math.floor(random() * valuesList.length)];
+            break;
+        }
+    }
+    recordGenerated(scope, result);
+    return result;
+}
 /** Evaluate a test-language expression. */
 async function evaluate(node, scope) {
     switch (node.type) {
@@ -20649,6 +22062,8 @@ async function evaluate(node, scope) {
         case 'String':
         case 'Boolean':
             return node.value;
+        case 'Null':
+            return null;
         case 'ArrayLiteral': {
             const items = [];
             for (const item of node.items)
@@ -20667,6 +22082,13 @@ async function evaluate(node, scope) {
             if (object == null || !(node.property in Object(object)))
                 throw new TestError(`Value has no property ${JSON.stringify(node.property)}`, { diagnostics: [locOf(node)] });
             return object[node.property];
+        }
+        case 'Index': {
+            const object = await evaluate(node.object, scope);
+            const index = await evaluate(node.index, scope);
+            if (object == null || !(index in Object(object)))
+                throw new TestError(`Value has no index ${formatValue(index)}`, { diagnostics: [locOf(node)] });
+            return object[index];
         }
         case 'Unary': {
             const value = await evaluate(node.operand, scope);
@@ -20690,6 +22112,8 @@ async function evaluateBinary(node, scope) {
         return truthy(await evaluate(node.left, scope)) || truthy(await evaluate(node.right, scope));
     const left = await evaluate(node.left, scope);
     const right = await evaluate(node.right, scope);
+    if (node.op === '??')
+        return isMissingValue(left) ? right : left;
     switch (node.op) {
         case '==':
         case '!=':
@@ -20737,7 +22161,7 @@ async function callTestFunction(node, scope) {
             value: node.args[index] ? await evaluate(node.args[index], scope) : 0,
         });
     try {
-        await executeStatements(fn.body, local);
+        await executeBody(fn.body, local);
     }
     catch (signal) {
         if (signal instanceof ReturnSignal)
@@ -20751,6 +22175,8 @@ async function evaluateCall(node, scope) {
     const segments = node.segments ?? String(node.name).split('.');
     if (segments[0] === 'state')
         return stateQuery(segments.slice(1), node, scope);
+    if (segments[0] === 'generate')
+        return generateValue(segments.slice(1), node, scope);
     if (scope.functions.has(node.name))
         return callTestFunction(node, scope);
     const catalog = await callCatalogBlock(node, scope);
@@ -20882,6 +22308,9 @@ function resolveProcedure(node, scope) {
  */
 async function callProjectProcedure(node, scope) {
     const { target, procedure } = resolveProcedure(node, scope);
+    const fake = findTestFakeForCall(node, scope, 'procedure');
+    if (fake)
+        return await callFakeExpression(node, fake, scope);
     const { vm } = scope;
     const blocks = target.blocks;
     if (!blocks?._blocks)
@@ -21246,6 +22675,9 @@ async function callCatalogBlock(node, scope, { asStatement = false } = {}) {
         throw new TestError(`${node.name} returns a value and cannot be used as a statement`, {
             diagnostics: [locOf(node)],
         });
+    const fake = findTestFakeForCall(node, scope, 'catalog');
+    if (fake)
+        return { value: await callFakeExpression(node, fake, scope), kind: fake.resultKind };
     const { vm } = scope;
     const blocks = target?.blocks;
     if (!blocks?._blocks)
@@ -21423,6 +22855,14 @@ async function stateQuery(segments, node, scope) {
                 });
             return sprite[property];
         }
+        case 'calls': {
+            const fake = findFakeByName(scope, args[0]);
+            return fake.calls.map((call) => call.map(cloneValue));
+        }
+        case 'callCount': {
+            const fake = findFakeByName(scope, args[0]);
+            return fake.calls.length;
+        }
         case 'broadcasted':
             return scope.broadcasts.has(String(args[0]));
         case 'errors':
@@ -21435,14 +22875,140 @@ async function stateQuery(segments, node, scope) {
             });
     }
 }
-/** Run a list of test statements in order. */
+/** Run a list of test statements in order (for nested blocks). */
 async function executeStatements(statements, scope) {
-    for (const statement of statements) {
+    for (const statement of statements ?? []) {
         checkDeadline(scope);
         await executeStatement(statement, scope);
         if (scope.explicitFailure)
             throw new AssertionFailure(scope.explicitFailure);
     }
+}
+/** Reject return, defer or stopping actions inside a test cleanup body. */
+function validateTestCleanup(statements) {
+    const visit = (statement) => {
+        if (!statement)
+            return;
+        if (statement.type === 'Return')
+            throw new TestError('defer cleanup cannot contain `return`', { diagnostics: [locOf(statement)] });
+        if (statement.type === 'Defer')
+            throw new TestError('defer cleanup cannot contain another `defer`', {
+                diagnostics: [locOf(statement)],
+            });
+        if (statement.type === 'BlockCall' &&
+            ['control.stop', 'control.deleteThisClone', 'reset'].includes((statement.segments ?? [statement.name]).join('.'))) {
+            throw new TestError(`defer cleanup cannot call ${statement.name}()`, {
+                diagnostics: [locOf(statement)],
+            });
+        }
+        if (statement.type === 'If') {
+            for (const item of statement.then ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'BlockCall') {
+            for (const item of statement.body ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'Match') {
+            for (const kase of statement.cases ?? [])
+                for (const item of kase.body ?? [])
+                    visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (['Repeat', 'While', 'Forever'].includes(statement.type)) {
+            for (const item of statement.body ?? [])
+                visit(item);
+        }
+    };
+    for (const statement of statements ?? [])
+        visit(statement);
+}
+/** Reject a nested defer anywhere outside the top level of a test/function body. */
+function validateNestedDefers(statements) {
+    const visit = (statement) => {
+        if (!statement)
+            return;
+        if (statement.type === 'Defer')
+            throw new TestError('defer must be directly inside a test or function body', {
+                diagnostics: [locOf(statement)],
+            });
+        if (statement.type === 'If') {
+            for (const item of statement.then ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'BlockCall') {
+            for (const item of statement.body ?? [])
+                visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (statement.type === 'Match') {
+            for (const kase of statement.cases ?? [])
+                for (const item of kase.body ?? [])
+                    visit(item);
+            for (const item of statement.else ?? [])
+                visit(item);
+        }
+        else if (['Repeat', 'While', 'Forever'].includes(statement.type)) {
+            for (const item of statement.body ?? [])
+                visit(item);
+        }
+    };
+    for (const statement of statements ?? [])
+        visit(statement);
+}
+/** Run a test/function body with its direct defers on normal and return exits. */
+async function executeBody(statements, scope) {
+    const normal = [];
+    const cleanups = [];
+    for (const statement of statements ?? []) {
+        if (statement.type === 'Defer') {
+            const cleanup = statement.body ?? [];
+            validateTestCleanup(cleanup);
+            cleanups.push(cleanup);
+        }
+        else {
+            normal.push(statement);
+        }
+    }
+    validateNestedDefers(normal);
+    let returned = null;
+    try {
+        for (const statement of normal) {
+            checkDeadline(scope);
+            await executeStatement(statement, scope);
+            if (scope.explicitFailure)
+                throw new AssertionFailure(scope.explicitFailure);
+        }
+    }
+    catch (error) {
+        if (error instanceof ReturnSignal)
+            returned = error;
+        else
+            throw error;
+    }
+    for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+        await executeStatements(cleanups[index], scope);
+    }
+    if (returned)
+        throw returned;
+}
+/** Constant value of one `match` case label. */
+function testMatchLabelValue(label) {
+    if (label.type === 'Number' || label.type === 'String' || label.type === 'Boolean')
+        return label.value;
+    if (label.type === 'Unary' && label.op === '-' && label.operand?.type === 'Number')
+        return -Number(label.operand.value);
+    throw new TestError('match case labels must be constant numbers, strings, or booleans', {
+        diagnostics: [locOf(label)],
+    });
 }
 /** Run one statement node. */
 async function executeStatement(node, scope) {
@@ -21499,6 +23065,27 @@ async function executeStatement(node, scope) {
                 checkDeadline(scope);
                 await executeStatements(node.body, scope);
             }
+        case 'Match': {
+            const labels = node.cases.map((kase) => (kase.labels ?? []).map(testMatchLabelValue));
+            const value = await evaluate(node.value, scope);
+            for (let index = 0; index < node.cases.length; index += 1) {
+                const matched = labels[index].some((label) => compareValues(value, label) === 0);
+                if (matched) {
+                    await executeStatements(node.cases[index].body ?? [], scope);
+                    return;
+                }
+            }
+            if (node.else)
+                await executeStatements(node.else, scope);
+            return;
+        }
+        case 'Defer':
+            throw new TestError('defer must be directly inside a test or function body', {
+                diagnostics: [locOf(node)],
+            });
+        case 'FakeDecl':
+            registerFake(node, scope);
+            return;
         case 'Return':
             throw new ReturnSignal(node.value ? await evaluate(node.value, scope) : 0);
         case 'Expect':
@@ -21619,6 +23206,8 @@ async function executeAction(node, scope) {
             scope.progress.ticks = 0;
             scope.broadcasts.clear();
             scope.capture.errors.length = 0;
+            for (const fake of scope.fakes.values())
+                fake.calls.length = 0;
             return;
         }
         case 'start':
@@ -21784,6 +23373,7 @@ async function runOneTest(options) {
  */
 async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trustedExtensionUrls = [], allowedExtensionUrls = [], extensionSandboxModes = {}, security, sourceMap = null, prompt = null, endpoint = null, }) {
     const started = performance.now();
+    const effectiveSeed = test.seed != null ? test.seed : seed;
     const promptHandler = prompt ?? (() => '');
     let finished = false;
     let vm;
@@ -21804,7 +23394,10 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
             status: 'error',
             durationMs: Math.round(performance.now() - started),
             ticks: 0,
-            seed,
+            seed: effectiveSeed,
+            generatorVersion: GENERATOR_VERSION,
+            generated: [],
+            generatedCount: 0,
             error: {
                 name: error?.name ?? 'ProjectLoadError',
                 message: `could not load the project: ${error?.message ?? String(error)}`,
@@ -21841,11 +23434,11 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
         capture.errorSources.push(_source_map_js__rspack_import_1.locateRuntimeError(sourceMap, runtime));
     };
     console.warn = (...args) => capture.warnings.push(args.map(String).join(' '));
-    Math.random = mulberry32(seed);
+    Math.random = mulberry32(effectiveSeed);
     const scope = createScope({
         vm,
         config,
-        seed,
+        seed: effectiveSeed,
         capture,
         catalog,
         sourceMap,
@@ -21854,7 +23447,12 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
     });
     scope.promptHandler = promptHandler;
     scope.endpointClient = endpoint?.client ?? null;
+    scope.helperNames = new Set((helpers ?? []).filter((item) => item.type === 'FunctionDecl').map((item) => item.name));
     scope.initial = snapshotVm(vm);
+    if (hasFakeDecl(test) || (helpers ?? []).some((item) => hasFakeDecl(item))) {
+        installCompiledFakeHook(scope);
+        installProcedureFakeWrapper(scope);
+    }
     const currentSource = () => _source_map_js__rspack_import_1.locateRuntimeError(sourceMap, runtime);
     const failureFor = (name, line, source) => ({
         name,
@@ -21978,7 +23576,7 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
     let failure = null;
     try {
         await executeStatements(helpers, scope);
-        await executeStatements(test.body, scope);
+        await executeBody(test.body, scope);
         if (scope.explicitFailure)
             throw new AssertionFailure(scope.explicitFailure);
         // Work that finished within the budget still passes; only a late
@@ -22040,6 +23638,8 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
         console.error = originalError;
         console.warn = originalWarn;
         Math.random = originalRandom;
+        restoreFakeWrappers(scope);
+        restoreCompiledFakeHook(scope);
         try {
             vm.stopAll();
         }
@@ -22047,16 +23647,22 @@ async function runOneTestInVm({ test, helpers, sb3, config, seed, catalog, trust
             // A VM that failed to load has nothing to stop.
         }
     }
-    return {
+    const outcome = {
         name: test.name,
         status,
         durationMs: Math.round(performance.now() - started),
         ticks: scope.progress.ticks,
-        seed,
+        seed: effectiveSeed,
+        generatorVersion: GENERATOR_VERSION,
         error: failure,
         prompts: scope.prompts,
         prints: capture.prints,
     };
+    if (status !== 'passed') {
+        outcome.generated = scope.generated.last.map(cloneValue);
+        outcome.generatedCount = scope.generated.count;
+    }
+    return outcome;
 }
 // ---------------------------------------------------------------------- driver
 /** One-line description of a failure, with its source location. */
@@ -22121,6 +23727,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', te
     const result = {
         dir: root,
         seed: config.seed,
+        generatorVersion: GENERATOR_VERSION,
         version: _brand_js__rspack_import_7.productVersion(),
         startTime: startDate.toISOString(),
         durationMs: 0,
@@ -22145,6 +23752,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', te
         event: 'run-start',
         dir: root,
         seed: config.seed,
+        generatorVersion: GENERATOR_VERSION,
         version: result.version,
     });
     if (discovered.length === 0) {
@@ -22289,6 +23897,7 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', te
                 event: 'test-start',
                 file: file.file,
                 name: test.name,
+                seed: test.seed != null ? test.seed : config.seed,
                 status: 'running',
             });
             let outcome;
@@ -22325,7 +23934,10 @@ async function runTests({ fs, dir = '/', files, cwd: _cwd = '/', filter = '', te
                     status: 'error',
                     durationMs: 0,
                     ticks: 0,
-                    seed: config.seed,
+                    seed: test.seed != null ? test.seed : config.seed,
+                    generatorVersion: GENERATOR_VERSION,
+                    generated: [],
+                    generatedCount: 0,
                     error: {
                         name: error?.name ?? 'Error',
                         message: error?.message ?? String(error),

@@ -4271,11 +4271,13 @@ __webpack_require__.d(__webpack_exports__, {
 const BLOCK_OWNERS = new Set([
     'Assign',
     'BlockCall',
+    'Defer',
     'Delete',
     'Forever',
     'FunctionDecl',
     'HatDecl',
     'If',
+    'Match',
     'Repeat',
     'Return',
     'TempVarDecl',
@@ -4490,6 +4492,25 @@ function collectScopes(item, scopes, target, stage, indexes, spans) {
             for (const child of item.body)
                 collectScopes(child, scopes, target, stage, indexes, spans);
             break;
+        case 'Defer':
+            addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
+            for (const child of item.body)
+                collectScopes(child, scopes, target, stage, indexes, spans);
+            break;
+        case 'Match': {
+            for (const kase of item.cases || []) {
+                const caseSpan = spans.get(kase) || {};
+                addScope(kase.body, caseSpan.bodyOpen, caseSpan.bodyClose, item, target, stage);
+                for (const child of kase.body)
+                    collectScopes(child, scopes, target, stage, indexes, spans);
+            }
+            if (span.elseOpen) {
+                addScope(item.else, span.elseOpen, span.elseClose, item, target, stage);
+            }
+            for (const child of item.else || [])
+                collectScopes(child, scopes, target, stage, indexes, spans);
+            break;
+        }
         case 'BlockCall':
             if (item.body) {
                 addScope(item.body, span.bodyOpen, span.bodyClose, item, target, stage);
@@ -4916,6 +4937,7 @@ class Context {
     bodyItems = [];
     targetName = '';
     sprite;
+    defaultHelper = null;
     constructor(compiler, target, isStage) {
         this.compiler = compiler;
         this.target = target;
@@ -4985,6 +5007,8 @@ class Compiler {
     assetDependencyMap;
     sourceMap;
     currentLoc;
+    deferScopes;
+    tempCounter;
     recordTiming;
     ctx;
     stageContext;
@@ -5046,6 +5070,8 @@ class Compiler {
         this.assetDependencyMap = new Map();
         this.sourceMap = _source_map_js__rspack_import_2.createSourceMap();
         this.currentLoc = null;
+        this.deferScopes = [];
+        this.tempCounter = 0;
         this.recordTiming = recordTiming ?? null;
     }
     timed(stage, run, target) {
@@ -5184,6 +5210,8 @@ class Compiler {
         const timingName = isStage ? 'stage' : `sprite:${targetName}`;
         const scope = isStage ? 'stage' : `sprite:${targetName}`;
         this.setTargetScope(scope, true);
+        this.tempCounter = 0;
+        this.deferScopes = [];
         this.sourceMap = _source_map_js__rspack_import_2.createSourceMap();
         this.currentLoc = null;
         this.requiredExtensions = new Map();
@@ -5693,7 +5721,7 @@ class Compiler {
         this.attachNodeComments(ctx, decl, id);
         // re-parent any inputs that referenced this hat
         this.reparentInputs(ctx, id, inputs);
-        const first = this.newStack(ctx, decl.body, id);
+        const first = this.emitBodyWithDefers(ctx, decl.body, id);
         if (first)
             ctx.target.blocks[id].next = first;
         return id;
@@ -5747,10 +5775,14 @@ class Compiler {
         for (const param of fn.params)
             scope.set(param.name, param);
         ctx.paramScopes.push(scope);
-        const first = this.newStack(ctx, decl.body, defId);
-        ctx.paramScopes.pop();
-        if (first)
-            ctx.target.blocks[defId].next = first;
+        try {
+            const first = this.emitBodyWithDefers(ctx, decl.body, defId);
+            if (first)
+                ctx.target.blocks[defId].next = first;
+        }
+        finally {
+            ctx.paramScopes.pop();
+        }
     }
     // ------------------------------------------------------------- comments
     /**
@@ -5860,8 +5892,9 @@ class Compiler {
         let first = null;
         let prev = null;
         for (const statement of statements) {
-            if (prev != null && this.blockEndsScript(ctx, prev)) {
-                this.fail(`No statements can follow ${this.terminalDescription(ctx, prev)}; ` +
+            const prevTail = prev != null ? this.lastStackBlock(ctx, prev) : null;
+            if (prevTail != null && this.blockEndsScript(ctx, prevTail)) {
+                this.fail(`No statements can follow ${this.terminalDescription(ctx, prevTail)}; ` +
                     'nothing can connect below a block that ends the script', statement.loc);
             }
             const id = this.compileStatement(ctx, statement);
@@ -5878,12 +5911,261 @@ class Compiler {
                 ctx.target.blocks[id].parent = parentId;
             }
             else {
-                ctx.target.blocks[prev].next = id;
-                ctx.target.blocks[id].parent = prev;
+                const tail = this.lastStackBlock(ctx, prev);
+                ctx.target.blocks[tail].next = id;
+                ctx.target.blocks[id].parent = tail;
             }
             prev = id;
         }
         return first;
+    }
+    /** Last block in a top-level next chain. */
+    lastStackBlock(ctx, first) {
+        let last = first;
+        const seen = new Set();
+        while (ctx.target.blocks[last]?.next && !seen.has(last)) {
+            seen.add(last);
+            last = ctx.target.blocks[last].next;
+        }
+        return last;
+    }
+    /** Private target variable used for lowering control-flow values. */
+    createTempVar(ctx, label) {
+        let name;
+        const taken = (candidate) => ctx.vars.has(candidate) ||
+            ctx.lists.has(candidate) ||
+            this.globals.has(candidate) ||
+            Object.values(ctx.target.variables).some((entry) => Array.isArray(entry) && entry[0] === candidate);
+        do {
+            this.tempCounter += 1;
+            name = `__fx_${label}_${this.tempCounter}`;
+        } while (taken(name));
+        const id = this.newVarId(this.targetScope || 'stage', 'var', name);
+        if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+            this.fail(`Generated temporary variable id collision for ${name}`);
+        ctx.target.variables[id] = [name, 0];
+        return { name, id };
+    }
+    /** Statements for a set of defers, newest first. */
+    cleanupStatements(cleanups) {
+        const out = [];
+        for (let index = cleanups.length - 1; index >= 0; index -= 1)
+            out.push(...(cleanups[index] ?? []));
+        return out;
+    }
+    /** Reject cleanup constructs that would stop or redirect the script. */
+    validateDeferCleanup(ctx, statements, rootLoc) {
+        const visit = (statement) => {
+            if (!statement)
+                return;
+            if (statement.type === 'Return')
+                this.fail('defer cleanup cannot contain `return`', statement.loc ?? rootLoc);
+            if (statement.type === 'Defer')
+                this.fail('defer cleanup cannot contain another `defer`', statement.loc ?? rootLoc);
+            if (statement.type === 'BlockCall' && ['control.stop', 'control.deleteThisClone'].includes(statement.name))
+                this.fail(`defer cleanup cannot call ${statement.name}()`, statement.loc ?? rootLoc);
+            if (statement.type === 'If') {
+                for (const item of statement.then ?? [])
+                    visit(item);
+                for (const item of statement.else ?? [])
+                    visit(item);
+            }
+            else if (['Repeat', 'While', 'Forever', 'BlockCall', 'Match'].includes(statement.type)) {
+                if (statement.type === 'BlockCall') {
+                    for (const item of statement.body ?? [])
+                        visit(item);
+                    for (const item of statement.else ?? [])
+                        visit(item);
+                }
+                else if (statement.type === 'Match') {
+                    for (const kase of statement.cases ?? [])
+                        for (const item of kase.body ?? [])
+                            visit(item);
+                    for (const item of statement.else ?? [])
+                        visit(item);
+                }
+                else {
+                    for (const item of statement.body ?? [])
+                        visit(item);
+                }
+            }
+        };
+        for (const statement of statements ?? [])
+            visit(statement);
+        void ctx;
+    }
+    /** Separate direct defers from normal statements in a script or function. */
+    extractDefers(ctx, statements) {
+        const normal = [];
+        const cleanups = [];
+        for (const statement of statements ?? []) {
+            if (statement.type === 'Defer') {
+                this.validateDeferCleanup(ctx, statement.body ?? [], statement.loc);
+                cleanups.push(statement.body ?? []);
+            }
+            else {
+                normal.push(statement);
+            }
+        }
+        return { statements: normal, cleanups };
+    }
+    appendCleanups(ctx, first, parentId, cleanups) {
+        const cleanup = this.cleanupStatements(cleanups);
+        if (cleanup.length === 0)
+            return first;
+        const last = first ? this.lastStackBlock(ctx, first) : null;
+        if (last && this.blockEndsScript(ctx, last))
+            return first;
+        this.deferScopes.push([]);
+        try {
+            const tailFirst = this.newStack(ctx, cleanup, last ?? parentId);
+            if (!tailFirst)
+                return first;
+            if (last) {
+                ctx.target.blocks[last].next = tailFirst;
+                ctx.target.blocks[tailFirst].parent = last;
+                return first;
+            }
+            return tailFirst;
+        }
+        finally {
+            this.deferScopes.pop();
+        }
+    }
+    /** Compile a script/function body with its direct defer cleanup. */
+    emitBodyWithDefers(ctx, body, parentId) {
+        const { statements, cleanups } = this.extractDefers(ctx, body);
+        this.deferScopes.push(cleanups);
+        try {
+            const first = this.newStack(ctx, statements, parentId);
+            return this.appendCleanups(ctx, first, parentId, cleanups);
+        }
+        finally {
+            this.deferScopes.pop();
+        }
+    }
+    matchLabelNode(node, loc) {
+        if (node.type === 'Number' || node.type === 'String' || node.type === 'Boolean')
+            return node;
+        if (node.type === 'Unary' && node.op === '-' && node.operand?.type === 'Number')
+            return { type: 'Number', value: -Number(node.operand.value), loc: node.loc ?? loc };
+        this.fail('match case labels must be constant numbers, strings, or booleans', node.loc ?? loc);
+    }
+    buildMatchCases(ctx, node, temp, index) {
+        const kase = node.cases[index];
+        const last = index === node.cases.length - 1;
+        const hasElse = node.else != null;
+        const alternate = !last || hasElse;
+        const id = this.addBlock(ctx, {
+            opcode: alternate ? 'control_if_else' : 'control_if',
+            loc: kase.loc,
+        });
+        const tempExpr = {
+            type: 'Identifier',
+            name: temp.name,
+            segments: [temp.name],
+            loc: kase.loc,
+        };
+        let cond = null;
+        for (const label of kase.labels ?? []) {
+            const literal = this.matchLabelNode(label, kase.loc);
+            const eq = { type: 'Binary', op: '==', left: tempExpr, right: literal, loc: label.loc ?? kase.loc };
+            cond = cond ? { type: 'Binary', op: 'or', left: cond, right: eq, loc: label.loc ?? kase.loc } : eq;
+        }
+        ctx.target.blocks[id].inputs.CONDITION = this.booleanInput(ctx, cond, id);
+        const thenFirst = this.newStack(ctx, kase.body ?? [], id);
+        if (thenFirst)
+            ctx.target.blocks[id].inputs.SUBSTACK = [2, thenFirst];
+        if (!last) {
+            const next = this.buildMatchCases(ctx, node, temp, index + 1);
+            ctx.target.blocks[id].inputs.SUBSTACK2 = [2, next];
+            ctx.target.blocks[next].parent = id;
+        }
+        else if (hasElse) {
+            const elseFirst = this.newStack(ctx, node.else ?? [], id);
+            if (elseFirst)
+                ctx.target.blocks[id].inputs.SUBSTACK2 = [2, elseFirst];
+        }
+        return id;
+    }
+    compileMatch(ctx, node) {
+        const temp = this.createTempVar(ctx, 'match');
+        const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+        ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+        ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+        this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+        ctx.vars.set(temp.name, { kind: 'var', id: temp.id, name: temp.name, value: 0 });
+        let chain;
+        try {
+            chain = this.buildMatchCases(ctx, node, temp, 0);
+        }
+        finally {
+            ctx.vars.delete(temp.name);
+        }
+        ctx.target.blocks[setBlock].next = chain;
+        ctx.target.blocks[chain].parent = setBlock;
+        return setBlock;
+    }
+    /** Lazily add the private helper used by `??`. */
+    defaultHelperName(ctx, loc) {
+        if (ctx.defaultHelper)
+            return ctx.defaultHelper;
+        let name = '__fx_default';
+        let suffix = 1;
+        while (ctx.funcs.has(name)) {
+            suffix += 1;
+            name = `__fx_default_${suffix}`;
+        }
+        const idNode = (value) => ({
+            type: 'Identifier',
+            name: value,
+            segments: [value],
+            loc,
+        });
+        const decl = {
+            type: 'FunctionDecl',
+            name,
+            params: [
+                { name: 'value', boolean: false, type: null, loc },
+                { name: 'fallback', boolean: false, type: null, loc },
+            ],
+            returns: true,
+            warp: true,
+            body: [
+                {
+                    type: 'If',
+                    cond: {
+                        type: 'Binary',
+                        op: '>',
+                        left: {
+                            type: 'Call',
+                            name: 'operators.length',
+                            segments: ['operators', 'length'],
+                            args: [idNode('value')],
+                            loc,
+                        },
+                        right: { type: 'Number', value: 0, loc },
+                        loc,
+                    },
+                    then: [{ type: 'Return', value: idNode('value'), loc }],
+                    else: null,
+                    loc,
+                },
+                { type: 'Return', value: idNode('fallback'), loc },
+            ],
+            loc,
+        };
+        const savedDefers = this.deferScopes;
+        this.deferScopes = [];
+        try {
+            this.declareFunction(ctx, decl);
+            this.emitFunction(ctx, decl);
+        }
+        finally {
+            this.deferScopes = savedDefers;
+        }
+        ctx.defaultHelper = name;
+        return name;
     }
     /**
      * Whether a compiled block has no next-statement connection in the editor.
@@ -5932,6 +6214,14 @@ class Compiler {
                     return this.compileAssign(ctx, node);
                 case 'If':
                     return this.compileIf(ctx, node);
+                case 'Match':
+                    return this.compileMatch(ctx, node);
+                case 'Defer':
+                    this.fail('defer must be directly inside a script or function body', node.loc);
+                    break;
+                case 'FakeDecl':
+                    this.fail('fake is only valid in test files', node.loc);
+                    break;
                 case 'Repeat':
                     return this.compileRepeat(ctx, node);
                 case 'While':
@@ -6122,11 +6412,58 @@ class Compiler {
         return id;
     }
     compileReturn(ctx, node) {
-        const id = this.addBlock(ctx, { opcode: 'procedures_return' });
-        ctx.target.blocks[id].inputs.return = node.value
-            ? this.buildInputForSpec({ type: 'any' }, node.value, id)
-            : [1, [10, '']];
-        return id;
+        const scope = this.deferScopes[this.deferScopes.length - 1];
+        const cleanups = scope && scope.length ? scope : [];
+        if (cleanups.length === 0) {
+            const id = this.addBlock(ctx, { opcode: 'procedures_return' });
+            ctx.target.blocks[id].inputs.return = node.value
+                ? this.buildInputForSpec({ type: 'any' }, node.value, id)
+                : [1, [10, '']];
+            return id;
+        }
+        let first = null;
+        let last = null;
+        let returnInput = [1, [10, '']];
+        if (node.value) {
+            const temp = this.createTempVar(ctx, 'return');
+            const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+            ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+            ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+            this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+            first = setBlock;
+            last = setBlock;
+            returnInput = [3, [12, temp.name, temp.id], [10, '']];
+        }
+        const cleanup = this.cleanupStatements(cleanups);
+        if (cleanup.length) {
+            this.deferScopes.push([]);
+            try {
+                const cleanupFirst = this.newStack(ctx, cleanup, last);
+                if (cleanupFirst) {
+                    if (last) {
+                        ctx.target.blocks[last].next = cleanupFirst;
+                        ctx.target.blocks[cleanupFirst].parent = last;
+                    }
+                    else {
+                        first = cleanupFirst;
+                    }
+                    last = this.lastStackBlock(ctx, cleanupFirst);
+                }
+            }
+            finally {
+                this.deferScopes.pop();
+            }
+        }
+        const retId = this.addBlock(ctx, { opcode: 'procedures_return', loc: node.loc });
+        ctx.target.blocks[retId].inputs.return = returnInput;
+        if (last) {
+            ctx.target.blocks[last].next = retId;
+            ctx.target.blocks[retId].parent = last;
+        }
+        else {
+            first = retId;
+        }
+        return first;
     }
     // -------------------------------------------------------- call dispatch
     /**
@@ -6872,6 +7209,17 @@ class Compiler {
     }
     emitBinary(ctx, node) {
         switch (node.op) {
+            case '??': {
+                const helper = this.defaultHelperName(ctx, node.loc);
+                const result = this.emitCall(ctx, {
+                    type: 'Call',
+                    name: helper,
+                    segments: [helper],
+                    args: [node.left, node.right],
+                    loc: node.loc,
+                }, null);
+                return { k: 'block', id: result.id, kind: 'reporter' };
+            }
             case 'and':
                 return {
                     k: 'block',
@@ -12898,20 +13246,21 @@ const INDENT = '    ';
 /** Binding strength of binary operators; larger binds tighter. */
 const PRECEDENCE = {
     or: 1,
-    and: 2,
-    '==': 3,
-    '!=': 3,
-    '<': 3,
-    '<=': 3,
-    '>': 3,
-    '>=': 3,
-    '+': 4,
-    '-': 4,
-    '*': 5,
-    '/': 5,
-    '%': 5,
+    '??': 2,
+    and: 3,
+    '==': 4,
+    '!=': 4,
+    '<': 4,
+    '<=': 4,
+    '>': 4,
+    '>=': 4,
+    '+': 5,
+    '-': 5,
+    '*': 6,
+    '/': 6,
+    '%': 6,
 };
-const UNARY_PRECEDENCE = 6;
+const UNARY_PRECEDENCE = 7;
 function escapeString(value) {
     return String(value)
         .replace(/\\/g, '\\\\')
@@ -13217,9 +13566,23 @@ class Formatter {
                 this.out.push(`${pad}}`);
                 return;
             case 'TestDecl':
-                this.out.push(`${pad}test ${stringLiteral(node.name)} {`);
+                this.out.push(`${pad}test ${stringLiteral(node.name)}${node.seed != null ? ` with seed ${node.seed}` : ''} {`);
                 this.renderNodeBody(node, indent);
                 this.out.push(`${pad}}`);
+                return;
+            case 'FakeDecl': {
+                const params = node.params.join(', ');
+                const returns = node.returns ? ` returns ${renderExpression(node.returns)}` : '';
+                this.out.push(`${pad}fake ${node.name}(${params})${returns};`);
+                return;
+            }
+            case 'Defer':
+                this.out.push(`${pad}defer {`);
+                this.renderNodeBody(node, indent);
+                this.out.push(`${pad}}`);
+                return;
+            case 'Match':
+                this.renderMatch(node, indent);
                 return;
             case 'Expect':
                 this.out.push(`${pad}expect ${renderExpression(node.value)}` + `${node.message ? `, ${stringLiteral(node.message)}` : ''};`);
@@ -13308,6 +13671,33 @@ class Formatter {
         const elseClose = this.matchBrace(elseOpen);
         this.out.push(`${pad}} else {`);
         this.renderBody(node.else, indent + 1, elseClose);
+        this.out.push(`${pad}}`);
+    }
+    renderMatch(node, indent) {
+        const pad = INDENT.repeat(indent);
+        const casePad = INDENT.repeat(indent + 1);
+        this.out.push(`${pad}match ${renderExpression(node.value)} {`);
+        for (const kase of node.cases) {
+            this.flush(this.tokenIndexOf(kase.loc), indent + 1);
+            const labels = kase.labels.map((label) => renderExpression(label)).join(', ');
+            this.out.push(`${casePad}case ${labels} {`);
+            const span = this.bodySpan(kase);
+            this.renderBody(kase.body, indent + 2, span.close);
+            this.out.push(`${casePad}}`);
+        }
+        const outer = this.bodySpan(node);
+        if (node.else) {
+            const lastSpan = node.cases.length ? this.bodySpan(node.cases[node.cases.length - 1]) : null;
+            const elseStart = lastSpan ? lastSpan.close + 1 : outer.open + 1;
+            const elseIndex = this.findToken(elseStart, 'else');
+            const elseOpen = this.findToken(elseIndex + 1, '{');
+            const elseClose = this.matchBrace(elseOpen);
+            this.flush(elseIndex, indent + 1);
+            this.out.push(`${casePad}else {`);
+            this.renderBody(node.else, indent + 2, elseClose);
+            this.out.push(`${casePad}}`);
+        }
+        this.flush(outer.close, indent);
         this.out.push(`${pad}}`);
     }
     renderBlockCall(node, indent) {
@@ -14174,6 +14564,7 @@ const PUNCTUATION = [
     '>=',
     '&&',
     '||',
+    '??',
     '{',
     '}',
     '(',
@@ -14468,6 +14859,11 @@ function staticValue(expr) {
         case 'Binary': {
             const left = staticValue(expr.left);
             const right = staticValue(expr.right);
+            if (expr.op === '??') {
+                if (left === null)
+                    return null;
+                return String(left) === '' ? right : left;
+            }
             if (expr.op === 'and') {
                 if (left !== null && !truthy(left))
                     return false;
@@ -14589,6 +14985,14 @@ function countStatements(statements) {
                 visit(statement.body);
                 visit(statement.else);
             }
+            else if (statement.type === 'Match') {
+                for (const kase of statement.cases || [])
+                    visit(kase.body);
+                visit(statement.else);
+            }
+            else if (statement.type === 'Defer') {
+                visit(statement.body);
+            }
         }
     };
     visit(statements);
@@ -14600,6 +15004,12 @@ function alwaysReturns(statements) {
         if (statement.type === 'Return')
             return true;
         if (statement.type === 'If' && statement.else && alwaysReturns(statement.then) && alwaysReturns(statement.else)) {
+            return true;
+        }
+        if (statement.type === 'Match' &&
+            statement.else &&
+            statement.cases.every((kase) => alwaysReturns(kase.body)) &&
+            alwaysReturns(statement.else)) {
             return true;
         }
     }
@@ -14981,6 +15391,21 @@ class Analyzer {
                 this.walkStatements(statement.body, this.enterBlock(statement, state));
                 break;
             }
+            case 'Match': {
+                this.walkExpression(statement.value, state);
+                for (const kase of statement.cases || []) {
+                    for (const label of kase.labels || [])
+                        this.walkExpression(label, state);
+                    this.walkStatements(kase.body, this.enterBlock(statement, state));
+                }
+                this.walkStatements(statement.else, this.enterBlock(statement, state));
+                break;
+            }
+            case 'Defer':
+                this.walkStatements(statement.body, this.enterBlock(statement, state));
+                break;
+            case 'FakeDecl':
+                break;
             case 'Return':
                 if (state.funcDepth === 0) {
                     this.report('FX307', statement.loc, '`return` is only valid inside a function.', { length: 6 });
@@ -15078,6 +15503,14 @@ class Analyzer {
                 if (this.bodyYields(statement.then, state) || this.bodyYields(statement.else, state)) {
                     return true;
                 }
+            }
+            else if (statement.type === 'Match') {
+                for (const kase of statement.cases || []) {
+                    if (this.bodyYields(kase.body, state))
+                        return true;
+                }
+                if (this.bodyYields(statement.else, state))
+                    return true;
             }
         }
         return false;
@@ -16848,8 +17281,11 @@ class Parser {
             }
             else if (this.atIdent('test') &&
                 this.peek(1).type === 'string' &&
-                this.peek(2).type === 'punct' &&
-                this.peek(2).value === '{') {
+                ((this.peek(2).type === 'punct' && this.peek(2).value === '{') ||
+                    (this.peek(2).type === 'ident' &&
+                        this.peek(2).value === 'with' &&
+                        this.peek(3).type === 'ident' &&
+                        this.peek(3).value === 'seed'))) {
                 tests.push(this.parseTestDecl());
             }
             else if (this.atIdent('include') && this.peek(1).type === 'string') {
@@ -16872,8 +17308,80 @@ class Parser {
     parseTestDecl() {
         const tok = this.expect('test');
         const name = this.expectType('string', 'a test name string').value;
+        let seed = null;
+        if (this.atIdent('with')) {
+            this.next();
+            if (!this.atIdent('seed'))
+                this.fail('Expected "seed" after "with"');
+            this.next();
+            let sign = 1;
+            if (this.eat('-'))
+                sign = -1;
+            const seedTok = this.expectType('number', 'a seed number');
+            seed = sign * Number(seedTok.value);
+            if (!Number.isFinite(seed))
+                this.fail('Test seed must be a finite number', seedTok);
+        }
         const { body, open, close } = this.parseBlockBody(true);
-        return this.span({ type: 'TestDecl', name, body, loc: tok }, open, close);
+        return this.span({ type: 'TestDecl', name, seed, body, loc: tok }, open, close);
+    }
+    /** `fake Target.block(name) returns expr;` — only valid in test files. */
+    parseFake() {
+        const tok = this.expect('fake');
+        const name = this.parseQualifiedName();
+        this.expect('(');
+        const params = [];
+        if (!this.atPunct(')')) {
+            do {
+                params.push(this.expectIdent());
+            } while (this.eat(','));
+        }
+        this.expect(')');
+        let returns = null;
+        if (this.atIdent('returns')) {
+            this.next();
+            returns = this.parseExpression();
+        }
+        this.expect(';');
+        return { type: 'FakeDecl', name: name.name, segments: name.segments, params, returns, loc: tok };
+    }
+    /** `defer { ... }` — direct cleanup for a script or function body. */
+    parseDefer() {
+        const tok = this.expect('defer');
+        const { body, open, close } = this.parseBlockBody(true);
+        return this.span({ type: 'Defer', body, loc: tok }, open, close);
+    }
+    /** `match value { case a, b { ... } else { ... } }` */
+    parseMatch() {
+        const tok = this.expect('match');
+        const value = this.parseExpression();
+        const open = this.expect('{');
+        const cases = [];
+        while (this.atIdent('case')) {
+            const caseTok = this.next();
+            const labels = [];
+            do {
+                labels.push(this.parseExpression());
+            } while (this.eat(','));
+            const block = this.parseBlockBody(true);
+            const caseNode = { type: 'MatchCase', labels, body: block.body, loc: caseTok };
+            this.span(caseNode, block.open, block.close);
+            cases.push(caseNode);
+        }
+        let elseBody = null;
+        let elseOpen = null;
+        let elseClose = null;
+        if (this.atIdent('else')) {
+            this.next();
+            const block = this.parseBlockBody(true);
+            elseBody = block.body;
+            elseOpen = block.open;
+            elseClose = block.close;
+        }
+        const close = this.expect('}');
+        if (cases.length === 0)
+            this.fail('match needs at least one case', tok);
+        return this.span({ type: 'Match', value, cases, else: elseBody, loc: tok }, open, close, elseOpen, elseClose);
     }
     /** `expect <expression>[, "message"];` */
     parseExpect() {
@@ -16959,6 +17467,16 @@ class Parser {
                     break;
                 case 'if':
                     return this.parseIf();
+                case 'match':
+                    return this.parseMatch();
+                case 'defer':
+                    if (this.peek(1).type === 'punct' && this.peek(1).value === '{')
+                        return this.parseDefer();
+                    break;
+                case 'fake':
+                    if (this.peek(1).type === 'ident')
+                        return this.parseFake();
+                    break;
                 case 'repeat':
                     return this.parseRepeat();
                 case 'while':
@@ -17352,11 +17870,21 @@ class Parser {
         return this.parseOr();
     }
     parseOr() {
-        let left = this.parseAnd();
+        let left = this.parseDefault();
         while (this.atIdent('or') || this.atPunct('||')) {
             this.next();
-            const right = this.parseAnd();
+            const right = this.parseDefault();
             left = { type: 'Binary', op: 'or', left, right, loc: left.loc };
+        }
+        return left;
+    }
+    /** `left ?? right`, tighter than `or` and looser than `and`. */
+    parseDefault() {
+        let left = this.parseAnd();
+        while (this.atPunct('??')) {
+            this.next();
+            const right = this.parseAnd();
+            left = { type: 'Binary', op: '??', left, right, loc: left.loc };
         }
         return left;
     }
@@ -23031,7 +23559,7 @@ __webpack_require__.d(__webpack_exports__, {
  */
 
 
-const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl']);
+const ALLOWED_TOP_LEVEL = new Set(['VarDecl', 'FunctionDecl', 'FakeDecl']);
 /**
  * @param {string} source
  * @param {string} file
@@ -23045,7 +23573,7 @@ function parseTestFile(source, file = '<test>') {
         throw new _errors_js__rspack_import_1.ParseError(`Test files cannot declare sprites (found ${JSON.stringify(ast.sprites[0].name)})`, locationOf(ast.sprites[0]));
     for (const item of ast.topItems) {
         if (!ALLOWED_TOP_LEVEL.has(item.type))
-            throw new _errors_js__rspack_import_1.ParseError('Test files may only declare tests, shared variables and shared functions', locationOf(item));
+            throw new _errors_js__rspack_import_1.ParseError('Test files may only declare tests, shared variables, shared functions and fakes', locationOf(item));
     }
     return { file, tests: ast.tests, helpers: ast.topItems };
 }

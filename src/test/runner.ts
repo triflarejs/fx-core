@@ -75,6 +75,28 @@ class ReturnSignal {
   }
 }
 
+/** Generator algorithm version; replay depends on this exact sequence. */
+export const GENERATOR_VERSION = 'mulberry32-v1';
+
+const GENERATED_LIMIT = 20;
+const DEFAULT_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+/** Copy generated and recorded values so later mutation cannot change reports. */
+function cloneValue(value: any): any {
+  if (Array.isArray(value)) return value.map(cloneValue);
+  if (value && typeof value === 'object') {
+    const copy: Record<string, any> = {};
+    for (const [key, item] of Object.entries(value)) copy[key] = cloneValue(item);
+    return copy;
+  }
+  return value;
+}
+
+/** Whether a value behaves like a missing default for `??`. */
+function isMissingValue(value: any) {
+  return value === null || value === undefined || value === '';
+}
+
 /**
  * Deterministic pseudo-random source for a run.
  * @param {number} seed
@@ -228,6 +250,13 @@ function createScope({ vm, config, seed, capture, deadline, warnings, catalog, s
     progress: { ticks: 0 },
     vars: new Map(),
     functions: new Map(),
+    helperNames: new Set<string>(),
+    fakes: new Map(),
+    wrappedPrimitives: new Map(),
+    compiledFakeHookInstalled: false,
+    originalPushThread: null as any,
+    generatorRandom: mulberry32(((seed | 0) ^ 0x9e3779b9) | 0),
+    generated: { version: GENERATOR_VERSION, count: 0, last: [] as any[] },
     broadcasts: new Set(),
     prompts: [] as any[],
     explicitFailure: null as any,
@@ -283,6 +312,890 @@ function childScope(scope: any) {
   return { ...scope, vars: new Map(scope.vars) };
 }
 
+const TEST_ACTION_NAMES = new Set([
+  'reset',
+  'start',
+  'step',
+  'broadcast',
+  'broadcastAndWait',
+  'click',
+  'keyDown',
+  'keyUp',
+]);
+
+/** Whether an AST tree contains a test-only fake declaration. */
+function hasFakeDecl(value: any, seen = new Set<any>()): boolean {
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) return value.some((item) => hasFakeDecl(item, seen));
+  if (value.type === 'FakeDecl') return true;
+  return Object.values(value).some((item) => hasFakeDecl(item, seen));
+}
+
+/** Canonical target name used by fake matching and state queries. */
+function fakeTargetName(target: any) {
+  if (!target) return '';
+  if (target.isStage) return 'Stage';
+  return String(target.getName?.() ?? target.name ?? '');
+}
+
+/** Match a target-specific fake by target id, falling back to its name. */
+function targetMatchesFake(fake: any, target: any) {
+  if (!target) return false;
+  if (fake.targetId != null && target.id === fake.targetId) return true;
+  return fake.targetName != null && fakeTargetName(target) === fake.targetName;
+}
+
+/** Parameter counts declared by a project procedure with this name. */
+function procedureArities(target: any, name: any): number[] {
+  const arities = new Set<number>();
+  const blocks = target?.blocks?._blocks ?? {};
+  for (const block of Object.values(blocks) as any[]) {
+    if (block.opcode !== 'procedures_definition' && block.opcode !== 'procedures_definition_return') continue;
+    const protoId = inputBlockId(block.inputs?.custom_block);
+    const proto = typeof protoId === 'string' ? blocks[protoId] : null;
+    const mutation = proto?.mutation;
+    if (!mutation) continue;
+    const proccode = String(mutation.proccode ?? '');
+    if (proccode !== name && !proccode.startsWith(`${name} `)) continue;
+    try {
+      const ids = JSON.parse(mutation.argumentids ?? '[]');
+      arities.add(Array.isArray(ids) ? ids.length : 0);
+    } catch {
+      arities.add(0);
+    }
+  }
+  return [...arities];
+}
+
+/** Locate a fake by declared or canonical name. */
+function findFakeByName(scope: any, rawName: any) {
+  const name = String(rawName);
+  const fakes = [...scope.fakes.values()];
+  const exact = fakes.find((fake: any) => fake.declaredName === name || fake.canonicalName === name);
+  if (exact) return exact;
+  const bare = fakes.filter((fake: any) => fake.procName === name || fake.blockName === name);
+  if (bare.length === 1) return bare[0];
+  if (bare.length > 1) {
+    throw new TestError(`Fake name ${JSON.stringify(name)} is ambiguous; use the qualified name`, {
+      diagnostics: [{ file: null, line: null, column: null }],
+    });
+  }
+  const available = fakes.map((fake: any) => fake.declaredName);
+  throw new TestError(
+    `No fake named ${JSON.stringify(name)}` + (available.length ? `. Declared fakes: ${available.join(', ')}` : ''),
+    { diagnostics: [{ file: null, line: null, column: null }] },
+  );
+}
+
+/** Append one recorded fake call, copying values for reporting. */
+function recordFakeCall(fake: any, values: any[]) {
+  fake.calls.push(values.map(cloneValue));
+}
+
+/** Evaluate the synchronous expression allowed in a fake `returns`. */
+function evaluateFakeExprSync(node: any, scope: any): any {
+  if (!node) return 0;
+  switch (node.type) {
+    case 'Number':
+    case 'String':
+    case 'Boolean':
+      return node.value;
+    case 'Null':
+      return null;
+    case 'ArrayLiteral':
+      return (node.items ?? []).map((item: any) => evaluateFakeExprSync(item, scope));
+    case 'Identifier': {
+      if (scope.vars.has(node.name)) return scope.vars.get(node.name).value;
+      throw new TestError(`Unknown name ${JSON.stringify(node.name)} in fake return expression`, {
+        diagnostics: [locOf(node)],
+      });
+    }
+    case 'Member': {
+      const object = evaluateFakeExprSync(node.object, scope);
+      if (object == null || !(node.property in Object(object)))
+        throw new TestError(`Value has no property ${JSON.stringify(node.property)}`, { diagnostics: [locOf(node)] });
+      return object[node.property];
+    }
+    case 'Index': {
+      const object = evaluateFakeExprSync(node.object, scope);
+      const index = evaluateFakeExprSync(node.index, scope);
+      if (object == null || !(index in Object(object)))
+        throw new TestError(`Value has no index ${formatValue(index)}`, { diagnostics: [locOf(node)] });
+      return object[index];
+    }
+    case 'Unary': {
+      const value = evaluateFakeExprSync(node.operand, scope);
+      return node.op === 'not' ? !truthy(value) : -Number(value);
+    }
+    case 'Binary': {
+      if (node.op === 'and')
+        return truthy(evaluateFakeExprSync(node.left, scope)) && truthy(evaluateFakeExprSync(node.right, scope));
+      if (node.op === 'or')
+        return truthy(evaluateFakeExprSync(node.left, scope)) || truthy(evaluateFakeExprSync(node.right, scope));
+      const left = evaluateFakeExprSync(node.left, scope);
+      const right = evaluateFakeExprSync(node.right, scope);
+      if (node.op === '??') return isMissingValue(left) ? right : left;
+      switch (node.op) {
+        case '==':
+        case '!=':
+        case '<':
+        case '<=':
+        case '>':
+        case '>=':
+          return compareOperands(node.op, left, right);
+        case '+':
+          return isNumeric(left) && isNumeric(right) ? Number(left) + Number(right) : String(left) + String(right);
+        case '-':
+          return Number(left) - Number(right);
+        case '*':
+          return Number(left) * Number(right);
+        case '/':
+          return Number(right) === 0 ? Infinity : Number(left) / Number(right);
+        case '%': {
+          const divisor = Number(right);
+          if (divisor === 0) return NaN;
+          const result = Number(left) % divisor;
+          return result / divisor < 0 ? result + divisor : result;
+        }
+        default:
+          throw new TestError(`Unsupported operator ${node.op} in fake return expression`, {
+            diagnostics: [locOf(node)],
+          });
+      }
+    }
+    case 'Call':
+      throw new TestError(`fake return expression cannot call ${JSON.stringify(node.name)}`, {
+        diagnostics: [locOf(node)],
+      });
+    default:
+      throw new TestError(`Unsupported expression ${node.type} in fake return expression`, {
+        diagnostics: [locOf(node)],
+      });
+  }
+}
+
+/** Bind fake parameters and evaluate its return expression. */
+function evaluateFakeResult(fake: any, values: any[], scope: any) {
+  recordFakeCall(fake, values);
+  if (!fake.returns) return 0;
+  const local = childScope(scope);
+  fake.params.forEach((param: string, index: number) => {
+    local.vars.set(param, { value: values[index] ?? 0 });
+  });
+  return evaluateFakeExprSync(fake.returns, local);
+}
+
+/** Evaluate arguments of a test fake call, then record and return its result. */
+async function callFakeExpression(node: any, fake: any, scope: any) {
+  const values: any[] = [];
+  for (const arg of node.args ?? []) values.push(await evaluate(arg, scope));
+  return evaluateFakeResult(fake, values, scope);
+}
+
+/** Find a matching fake for a test-language call of the given kind. */
+function findTestFakeForCall(node: any, scope: any, kind: 'procedure' | 'catalog') {
+  const segments = node.segments ?? String(node.name).split('.');
+  const matches: any[] = [];
+  let arityError: TestError | null = null;
+  for (const fake of scope.fakes.values()) {
+    if (fake.kind !== kind) continue;
+    if (kind === 'procedure') {
+      let target: any = null;
+      let callName: string;
+      if (segments.length === 1) {
+        callName = segments[0];
+      } else {
+        target = findCallTarget(scope.vm, segments[0]);
+        if (!target) continue;
+        callName = segments.slice(1).join('.');
+      }
+      if (fake.procName !== callName) continue;
+      if (target && !targetMatchesFake(fake, target)) continue;
+      if (node.body || node.else)
+        throw new TestError(`Faked block ${JSON.stringify(node.name)} cannot take a body or else branch`, {
+          diagnostics: [locOf(node)],
+        });
+      if ((node.args?.length ?? 0) !== fake.params.length) {
+        arityError ??= new TestError(
+          `Fake ${JSON.stringify(fake.declaredName)} expects ${fake.params.length} argument(s), got ${node.args?.length ?? 0}`,
+          { diagnostics: [locOf(node)] },
+        );
+        continue;
+      }
+      matches.push(fake);
+    } else {
+      let blockName: string;
+      let callTarget: any = null;
+      if (segments.length === 2) {
+        blockName = node.name;
+      } else if (segments.length === 3) {
+        blockName = `${segments[1]}.${segments[2]}`;
+        callTarget = findCallTarget(scope.vm, segments[0]);
+        if (!callTarget) continue;
+      } else {
+        continue;
+      }
+      if (fake.blockName !== blockName) continue;
+      if (fake.targetId != null && (!callTarget || !targetMatchesFake(fake, callTarget))) continue;
+      if ((node.args?.length ?? 0) !== fake.params.length) {
+        arityError ??= new TestError(
+          `Fake ${JSON.stringify(fake.declaredName)} expects ${fake.params.length} argument(s), got ${node.args?.length ?? 0}`,
+          { diagnostics: [locOf(node)] },
+        );
+        continue;
+      }
+      if (node.body || node.else)
+        throw new TestError(`Faked block ${JSON.stringify(node.name)} cannot take a body or else branch`, {
+          diagnostics: [locOf(node)],
+        });
+      matches.push(fake);
+    }
+  }
+  if (matches.length > 1) {
+    const specific = matches.filter((fake: any) => fake.targetId != null);
+    if (kind === 'catalog' && specific.length === 1) return specific[0];
+    throw new TestError(
+      `More than one fake matches ${JSON.stringify(node.name)}; qualify the call with a sprite name`,
+      {
+        diagnostics: [locOf(node)],
+      },
+    );
+  }
+  if (matches.length === 1) return matches[0];
+  if (arityError) throw arityError;
+  return null;
+}
+
+/** Declare a fake in the current test scope. */
+function registerFake(node: any, scope: any) {
+  const name = String(node.name);
+  const segments = node.segments ?? name.split('.');
+  const params = (node.params ?? []).map(String);
+  const returns = node.returns ?? null;
+  if (segments[0] === 'state' || segments[0] === 'generate')
+    throw new TestError(`Cannot fake test-only helper ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+  if (
+    scope.functions.has(name) ||
+    scope.helperNames?.has(name) ||
+    (segments.length === 1 && TEST_ACTION_NAMES.has(name))
+  )
+    throw new TestError(`Cannot fake test helper or action ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+
+  let project: any = null;
+  let arityProblem: number[] = [];
+  if (segments.length >= 2) {
+    const target = findCallTarget(scope.vm, segments[0]);
+    if (target) {
+      const procName = segments.slice(1).join('.');
+      const procedure = findProcedure(target, procName, params.length);
+      if (procedure) project = { target, procName, procedure };
+      else arityProblem = procedureArities(target, procName);
+    }
+  } else {
+    const found: any[] = [];
+    for (const target of procedureTargets(scope.vm)) {
+      const procedure = findProcedure(target, name, params.length);
+      if (procedure) found.push({ target, procName: name, procedure });
+      else {
+        const arities = procedureArities(target, name);
+        if (arities.length) arityProblem = arities;
+      }
+    }
+    if (found.length > 1) {
+      const owners = found.map(({ target }: any) => fakeTargetName(target));
+      throw new TestError(
+        `Fake ${JSON.stringify(name)} matches more than one target (${owners.join(', ')}); qualify it with the sprite name`,
+        { diagnostics: [locOf(node)] },
+      );
+    }
+    if (found.length === 1) project = found[0];
+  }
+  if (!project && arityProblem.length) {
+    throw new TestError(
+      `Fake ${JSON.stringify(name)} declares ${params.length} parameter(s) but the project block expects ${arityProblem.join(' or ')}`,
+      { diagnostics: [locOf(node)] },
+    );
+  }
+
+  let fake: any;
+  let key: string;
+  if (project) {
+    const targetName = fakeTargetName(project.target);
+    fake = {
+      kind: 'procedure',
+      node,
+      declaredName: name,
+      canonicalName: `${targetName}.${project.procName}`,
+      procName: project.procName,
+      target: project.target,
+      targetId: project.target.id,
+      targetName,
+      params,
+      returns,
+      calls: [],
+    };
+    key = `procedure|${project.target.id}|${project.procName}`;
+  } else {
+    let blockName: string;
+    let target: any = null;
+    if (segments.length === 2) {
+      blockName = name;
+    } else if (segments.length === 3) {
+      const targetName = segments[0];
+      target = findCallTarget(scope.vm, targetName);
+      if (!target)
+        throw new TestError(`No sprite named ${JSON.stringify(targetName)} in the project`, {
+          diagnostics: [locOf(node)],
+        });
+      blockName = `${segments[1]}.${segments[2]}`;
+    } else {
+      throw new TestError(`Cannot fake unknown block ${JSON.stringify(name)}`, { diagnostics: [locOf(node)] });
+    }
+    const entry = scope.catalog?.[blockName] ?? CATALOG[blockName];
+    if (!entry || !entry.opcode || (entry.runOnly && !String(entry.opcode).startsWith('fxRun_'))) {
+      const available = availableProcedures(scope.vm);
+      throw new TestError(
+        `Cannot fake unknown block ${JSON.stringify(name)}` +
+          (available.length ? `. Project blocks: ${available.join(', ')}` : ''),
+        { diagnostics: [locOf(node)] },
+      );
+    }
+    if ((entry.kind ?? 'command') === 'hat')
+      throw new TestError(`${JSON.stringify(name)} is an event and cannot be faked`, { diagnostics: [locOf(node)] });
+    const fieldNames = Object.keys(entry.fields || {});
+    const inputNames = Object.keys(entry.inputs || {}).filter((key: string) => entry.inputs[key].type !== 'substack');
+    const positional = fieldNames.length + inputNames.length;
+    if (params.length !== positional)
+      throw new TestError(
+        `Fake ${JSON.stringify(name)} declares ${params.length} parameter(s) but ${blockName} takes ${positional}`,
+        { diagnostics: [locOf(node)] },
+      );
+    const canonicalName = target ? `${fakeTargetName(target)}.${blockName}` : blockName;
+    fake = {
+      kind: 'catalog',
+      node,
+      declaredName: name,
+      canonicalName,
+      blockName,
+      target,
+      targetId: target?.id ?? null,
+      targetName: target ? fakeTargetName(target) : null,
+      entry,
+      opcode: entry.opcode,
+      resultKind: entry.kind ?? 'command',
+      params,
+      returns,
+      calls: [],
+    };
+    key = `catalog|${target?.id ?? '*'}|${blockName}`;
+  }
+
+  if (
+    scope.fakes.has(key) ||
+    [...scope.fakes.values()].some((existing: any) => existing.declaredName === name && existing.kind === fake.kind)
+  ) {
+    throw new TestError(`A fake for ${JSON.stringify(fake.canonicalName)} is already declared`, {
+      diagnostics: [locOf(node)],
+    });
+  }
+  scope.fakes.set(key, fake);
+  if (fake.kind === 'catalog') {
+    installCompiledFakeHook(scope);
+    installProcedureFakeWrapper(scope);
+    ensureCatalogFakeWrapper(scope, fake.opcode);
+    rewriteCatalogFakeBlocks(fake, scope);
+    refreshCompiledFakes(scope);
+  } else {
+    installCompiledFakeHook(scope);
+    installProcedureFakeWrapper(scope);
+    refreshCompiledFakes(scope);
+  }
+}
+
+/**
+ * Rewrite matched project catalog blocks as calls to a synthetic procedure.
+ * The compiled-procedure hook then intercepts them without disabling the VM
+ * compiler, so real returning procedures keep working in the same script.
+ */
+function rewriteCatalogFakeBlocks(fake: any, scope: any) {
+  const targets = fake.target ? [fake.target] : procedureTargets(scope.vm);
+  fake.compiledProccodes = new Map<string, string>();
+  for (const target of targets) {
+    const blocks = target?.blocks;
+    const map = blocks?._blocks;
+    if (!map) continue;
+    const existing = [...scope.fakes.values()].find(
+      (item: any) =>
+        item !== fake && item.kind === 'catalog' && item.opcode === fake.opcode && item.targetId === target.id,
+    );
+    if (existing) continue;
+    const matches = Object.values(map).filter(
+      (block: any) => block && !block.shadow && block.opcode === fake.opcode,
+    ) as any[];
+    if (matches.length === 0) continue;
+    const stub = createSyntheticFakeProcedure(target, fake);
+    fake.compiledProccodes.set(target.id, stub.proccode);
+    for (const block of matches) rewriteCatalogBlockAsCall(target, block, fake, stub, scope);
+    if (typeof blocks.resetCache === 'function') blocks.resetCache();
+  }
+}
+
+/** Add an empty returning procedure whose function is replaced by the hook. */
+function createSyntheticFakeProcedure(target: any, fake: any) {
+  const map = target.blocks._blocks;
+  const base = `fxFake_${fake.params.length}_${String(target.id).replace(/[^A-Za-z0-9_]/g, '_')}_${fake.proccodeCounter ?? 0}`;
+  let sequence = 1;
+  let proccode = `${base}${fake.params.map(() => ' %s').join('')}`;
+  const taken = (code: string) => Object.values(map).some((block: any) => block?.mutation?.proccode === code);
+  while (taken(proccode)) {
+    sequence += 1;
+    proccode = `${base}_${sequence}${fake.params.map(() => ' %s').join('')}`;
+  }
+  const uniqueId = (label: string) => {
+    let id = `fx_${label}_${sequence}`;
+    let suffix = 1;
+    while (map[id] || map[`proto_${id}`]) {
+      suffix += 1;
+      id = `fx_${label}_${sequence}_${suffix}`;
+    }
+    return id;
+  };
+  const defId = uniqueId('fake_def');
+  const protoId = `proto_${defId}`;
+  const argIds: string[] = [];
+  const protoInputs: Record<string, any> = {};
+  for (let index = 0; index < fake.params.length; index += 1) {
+    const argId = `arg${index}`;
+    argIds.push(argId);
+    const argBlockId = uniqueId(`fake_arg${index}`);
+    map[argBlockId] = {
+      id: argBlockId,
+      opcode: 'argument_reporter_string_number',
+      next: null,
+      parent: protoId,
+      inputs: {},
+      fields: { VALUE: { name: 'VALUE', value: fake.params[index], id: null } },
+      shadow: true,
+      topLevel: false,
+    };
+    protoInputs[argId] = { name: argId, block: argBlockId, shadow: argBlockId };
+  }
+  const returnShadowId = uniqueId('fake_ret_text');
+  const retId = uniqueId('fake_ret');
+  map[returnShadowId] = {
+    id: returnShadowId,
+    opcode: 'text',
+    next: null,
+    parent: retId,
+    inputs: {},
+    fields: { TEXT: { name: 'TEXT', value: '0' } },
+    shadow: true,
+    topLevel: false,
+  };
+  map[retId] = {
+    id: retId,
+    opcode: 'procedures_return',
+    next: null,
+    parent: defId,
+    inputs: { return: { name: 'return', block: returnShadowId, shadow: returnShadowId } },
+    fields: {},
+    shadow: false,
+    topLevel: false,
+  };
+  map[protoId] = {
+    id: protoId,
+    opcode: 'procedures_prototype',
+    next: null,
+    parent: defId,
+    inputs: protoInputs,
+    fields: {},
+    shadow: true,
+    topLevel: false,
+    mutation: {
+      tagName: 'mutation',
+      children: [],
+      proccode,
+      argumentids: JSON.stringify(argIds),
+      argumentnames: JSON.stringify(fake.params),
+      argumentdefaults: JSON.stringify(fake.params.map(() => '')),
+      warp: 'false',
+    },
+  };
+  map[defId] = {
+    id: defId,
+    opcode: 'procedures_definition',
+    next: retId,
+    parent: null,
+    inputs: { custom_block: { name: 'custom_block', block: protoId, shadow: protoId } },
+    fields: {},
+    shadow: false,
+    topLevel: true,
+    x: 500,
+    y: 500,
+  };
+  return { proccode, argIds };
+}
+
+/** Replace one project catalog block with the synthetic fake procedure call. */
+function rewriteCatalogBlockAsCall(target: any, block: any, fake: any, stub: any, scope: any) {
+  const map = target.blocks._blocks;
+  const originalInputs = block.inputs ?? {};
+  const originalFields = block.fields ?? {};
+  const inputs: Record<string, any> = {};
+  let localSequence = 0;
+  const shadowId = (label: string) => {
+    while (true) {
+      localSequence += 1;
+      const id = `${block.id}_fx${label}${localSequence}`;
+      if (!map[id]) return id;
+    }
+  };
+  let argIndex = 0;
+  const addArgument = (inputBlockId: string, shadow: string) => {
+    const argId = stub.argIds[argIndex];
+    argIndex += 1;
+    if (!argId) return;
+    if (map[inputBlockId] && map[inputBlockId].parent !== block.id) map[inputBlockId].parent = block.id;
+    inputs[argId] = { name: argId, block: inputBlockId, shadow };
+  };
+  for (const name of Object.keys(fake.entry.fields || {})) {
+    const field = originalFields[name];
+    let value;
+    if (field && typeof field === 'object' && 'value' in field) value = field.value;
+    else if (Array.isArray(field)) value = field[0];
+    else
+      value = field ?? (Array.isArray(fake.entry.fields[name]) ? fake.entry.fields[name][0] : fake.entry.fields[name]);
+    const id = shadowId('field');
+    map[id] = {
+      id,
+      opcode: 'text',
+      next: null,
+      parent: block.id,
+      inputs: {},
+      fields: { TEXT: { name: 'TEXT', value: String(value ?? '') } },
+      shadow: true,
+      topLevel: false,
+    };
+    addArgument(id, id);
+  }
+  const inputNames = Object.keys(fake.entry.inputs || {}).filter(
+    (name: string) => fake.entry.inputs[name].type !== 'substack',
+  );
+  for (const name of inputNames) {
+    const original = originalInputs[name];
+    let inputBlockId = original?.block ?? original?.shadow;
+    let shadow = original?.shadow ?? inputBlockId;
+    if (!inputBlockId) {
+      inputBlockId = shadowId('input');
+      shadow = inputBlockId;
+      map[inputBlockId] = {
+        id: inputBlockId,
+        opcode: 'text',
+        next: null,
+        parent: block.id,
+        inputs: {},
+        fields: { TEXT: { name: 'TEXT', value: String(fake.entry.inputs[name].default ?? '') } },
+        shadow: true,
+        topLevel: false,
+      };
+    }
+    addArgument(inputBlockId, shadow);
+  }
+  void scope;
+  block.opcode = 'procedures_call';
+  block.inputs = inputs;
+  block.fields = {};
+  block.mutation = {
+    tagName: 'mutation',
+    children: [],
+    proccode: stub.proccode,
+    argumentids: JSON.stringify(stub.argIds),
+    warp: 'false',
+  };
+}
+
+/**
+ * Compiled project procedures live in each thread's `procedures` map. Hook
+ * thread compilation so faked procedures are replaced there too, while
+ * keeping the compiler enabled for real returning procedures.
+ */
+function installCompiledFakeHook(scope: any) {
+  const runtime = scope.vm?.runtime;
+  if (!runtime || scope.compiledFakeHookInstalled) return;
+  scope.compiledFakeHookInstalled = true;
+  const originalPushThread = runtime._pushThread;
+  if (typeof originalPushThread === 'function') {
+    scope.originalPushThread = originalPushThread;
+    runtime._pushThread = function (this: any, ...args: any[]) {
+      const thread = originalPushThread.apply(this, args);
+      hookThreadForCompiledFakes(thread, scope);
+      return thread;
+    };
+  }
+  for (const thread of runtime.threads ?? []) hookThreadForCompiledFakes(thread, scope);
+}
+
+/** Restore the runtime thread hook installed for compiled project fakes. */
+function restoreCompiledFakeHook(scope: any) {
+  const runtime = scope.vm?.runtime;
+  if (runtime && scope.originalPushThread) runtime._pushThread = scope.originalPushThread;
+  scope.originalPushThread = null;
+}
+
+/** Wrap one thread's tryCompile so fakes are applied right after compilation. */
+function hookThreadForCompiledFakes(thread: any, scope: any) {
+  if (!thread || thread.__fxFakeHook) {
+    applyCompiledFakesToThread(thread, scope);
+    return;
+  }
+  thread.__fxFakeHook = true;
+  const originalTryCompile = thread.tryCompile;
+  if (typeof originalTryCompile === 'function') {
+    thread.tryCompile = function (this: any, ...args: any[]) {
+      const result = originalTryCompile.apply(this, args);
+      applyCompiledFakesToThread(this, scope);
+      return result;
+    };
+  }
+  applyCompiledFakesToThread(thread, scope);
+}
+
+/** Apply current project-procedure fakes to existing compiled threads. */
+function refreshCompiledFakes(scope: any) {
+  for (const thread of scope.vm?.runtime?.threads ?? []) hookThreadForCompiledFakes(thread, scope);
+}
+
+/** Replace matching compiled procedure functions on one thread. */
+function applyCompiledFakesToThread(thread: any, scope: any) {
+  const procedures = thread?.procedures;
+  if (!procedures) return;
+  const target = thread.target;
+  for (const key of Object.keys(procedures)) {
+    if (!/^[ZW]/.test(key)) continue;
+    const proccode = key.slice(1);
+    const procName = proccode.split(/\s+/)[0] ?? '';
+    let fake = findRuntimeProcedureFake(scope, target, procName, null);
+    if (!fake) {
+      for (const item of scope.fakes.values()) {
+        if (item.kind === 'catalog' && item.compiledProccodes?.get(target?.id) === proccode) {
+          fake = item;
+          break;
+        }
+      }
+    }
+    if (!fake) continue;
+    const original = procedures[key];
+    if (!original || original.__fxFakeWrapper) continue;
+    const isGenerator = original?.constructor?.name === 'GeneratorFunction';
+    let wrapper: any;
+    if (isGenerator) {
+      wrapper = function* (...values: any[]) {
+        yield* [];
+        return evaluateFakeResult(fake, values, scope);
+      };
+    } else {
+      wrapper = function (...values: any[]) {
+        return evaluateFakeResult(fake, values, scope);
+      };
+    }
+    wrapper.__fxFakeWrapper = true;
+    procedures[key] = wrapper;
+  }
+}
+
+/** Install one wrapper around the interpreter primitive for project procedures. */
+function installProcedureFakeWrapper(scope: any) {
+  const runtime = scope.vm?.runtime;
+  const primitives = runtime?._primitives;
+  if (!primitives || typeof primitives.procedures_call !== 'function' || scope.wrappedPrimitives.has('procedures_call'))
+    return;
+  const original = primitives.procedures_call;
+  primitives.procedures_call = function (this: any, ...callArgs: any[]) {
+    const [args, util] = callArgs;
+    const mutation = args?.mutation ?? {};
+    const proccode = String(mutation.proccode ?? '').trim();
+    const procName = proccode.split(/\s+/)[0] ?? '';
+    const values = procedureRuntimeArgs(args);
+    const fake = findRuntimeProcedureFake(scope, util?.target, procName, values.length);
+    if (fake) return evaluateFakeResult(fake, values, scope);
+    return original.apply(this, callArgs);
+  };
+  scope.wrappedPrimitives.set('procedures_call', original);
+}
+
+/** Positional arguments passed to an interpreter `procedures_call`. */
+function procedureRuntimeArgs(args: any): any[] {
+  let argIds: any[] = [];
+  try {
+    const parsed = JSON.parse(args?.mutation?.argumentids ?? '[]');
+    if (Array.isArray(parsed)) argIds = parsed;
+  } catch {
+    argIds = [];
+  }
+  if (argIds.length) return argIds.map((id: any) => args?.[id]);
+  return Object.keys(args ?? {})
+    .filter((key) => /^arg\d+$/.test(key))
+    .sort((a, b) => Number(a.slice(3)) - Number(b.slice(3)))
+    .map((key) => args[key]);
+}
+
+/** Find a fake matching a project procedure call (arity null ignores arity). */
+function findRuntimeProcedureFake(scope: any, target: any, name: string, arity: number | null) {
+  for (const fake of scope.fakes.values()) {
+    if (fake.kind !== 'procedure') continue;
+    if (fake.procName !== name) continue;
+    if (arity != null && fake.params.length !== arity) continue;
+    if (targetMatchesFake(fake, target)) return fake;
+  }
+  return null;
+}
+
+/** Install a wrapper around one interpreter catalog primitive. */
+function ensureCatalogFakeWrapper(scope: any, opcode: string) {
+  const runtime = scope.vm?.runtime;
+  const primitives = runtime?._primitives;
+  if (!primitives || typeof primitives[opcode] !== 'function' || scope.wrappedPrimitives.has(opcode)) return;
+  const original = primitives[opcode];
+  primitives[opcode] = function (this: any, ...callArgs: any[]) {
+    const [args, util] = callArgs;
+    const fake = findRuntimeCatalogFake(scope, opcode, util?.target);
+    if (fake) {
+      const values = catalogRuntimePositional(fake, args);
+      return evaluateFakeResult(fake, values, scope);
+    }
+    return original.apply(this, callArgs);
+  };
+  scope.wrappedPrimitives.set(opcode, original);
+}
+
+/** Find a target-specific or generic catalog fake for an opcode. */
+function findRuntimeCatalogFake(scope: any, opcode: string, target: any) {
+  let generic = null;
+  for (const fake of scope.fakes.values()) {
+    if (fake.kind !== 'catalog' || fake.opcode !== opcode) continue;
+    if (fake.targetId != null) {
+      if (targetMatchesFake(fake, target)) return fake;
+    } else {
+      generic = fake;
+    }
+  }
+  return generic;
+}
+
+/** Positional values from an interpreted catalog primitive call. */
+function catalogRuntimePositional(fake: any, args: any): any[] {
+  const entry = fake.entry;
+  const fieldNames = Object.keys(entry.fields || {});
+  const inputNames = Object.keys(entry.inputs || {}).filter((key: string) => entry.inputs[key].type !== 'substack');
+  return [...fieldNames, ...inputNames].map((name: string) => {
+    if (args && Object.prototype.hasOwnProperty.call(args, name)) return args[name];
+    if (entry.fields && Object.prototype.hasOwnProperty.call(entry.fields, name)) {
+      const declared = entry.fields[name];
+      return Array.isArray(declared) ? declared[0] : declared;
+    }
+    return entry.inputs?.[name]?.default ?? '';
+  });
+}
+
+/** Restore every interpreter primitive replaced for fakes. */
+function restoreFakeWrappers(scope: any) {
+  const primitives = scope.vm?.runtime?._primitives;
+  if (primitives) {
+    for (const [opcode, original] of scope.wrappedPrimitives) primitives[opcode] = original;
+  }
+  scope.wrappedPrimitives.clear();
+}
+
+/** Remember one generated value, retaining only the latest entries. */
+function recordGenerated(scope: any, value: any) {
+  const generated = scope.generated;
+  generated.count += 1;
+  generated.last.push(cloneValue(value));
+  if (generated.last.length > GENERATED_LIMIT) generated.last.shift();
+}
+
+/** Evaluate a `generate.*` expression using the test's independent stream. */
+async function generateValue(segments: any[], node: any, scope: any) {
+  const name = segments.join('.');
+  const specs: Record<string, [number, number]> = {
+    integer: [2, 2],
+    number: [2, 2],
+    string: [2, 3],
+    boolean: [0, 0],
+    pick: [1, 1],
+  };
+  const spec = specs[name];
+  if (!spec) {
+    throw new TestError(`Unknown generator generate.${name || ''}`, { diagnostics: [locOf(node)] });
+  }
+  const count = node.args?.length ?? 0;
+  if (count < spec[0] || count > spec[1]) {
+    const expected = spec[0] === spec[1] ? `${spec[0]}` : `${spec[0]} to ${spec[1]}`;
+    throw new TestError(`generate.${name} expects ${expected} argument(s), got ${count}`, {
+      diagnostics: [locOf(node)],
+    });
+  }
+  const values: any[] = [];
+  for (const arg of node.args ?? []) values.push(await evaluate(arg, scope));
+  const random = scope.generatorRandom;
+  let result: any;
+  switch (name) {
+    case 'integer': {
+      const low = Number(values[0]);
+      const high = Number(values[1]);
+      if (!Number.isFinite(low) || !Number.isFinite(high))
+        throw new TestError('generate.integer expects finite numbers', { diagnostics: [locOf(node)] });
+      const min = Math.ceil(low);
+      const max = Math.floor(high);
+      if (min > max) throw new TestError('generate.integer needs min <= max', { diagnostics: [locOf(node)] });
+      result = min + Math.floor(random() * (max - min + 1));
+      break;
+    }
+    case 'number': {
+      const min = Number(values[0]);
+      const max = Number(values[1]);
+      if (!Number.isFinite(min) || !Number.isFinite(max))
+        throw new TestError('generate.number expects finite numbers', { diagnostics: [locOf(node)] });
+      if (min > max) throw new TestError('generate.number needs min <= max', { diagnostics: [locOf(node)] });
+      result = min + random() * (max - min);
+      if (!Number.isFinite(result))
+        throw new TestError('generate.number range is too large', { diagnostics: [locOf(node)] });
+      break;
+    }
+    case 'string': {
+      const min = Number(values[0]);
+      const max = Number(values[1]);
+      if (!Number.isFinite(min) || !Number.isFinite(max) || !Number.isInteger(min) || !Number.isInteger(max))
+        throw new TestError('generate.string expects integer lengths', { diagnostics: [locOf(node)] });
+      if (min < 0 || max < min)
+        throw new TestError('generate.string needs 0 <= minLength <= maxLength', { diagnostics: [locOf(node)] });
+      if (max > 1024) throw new TestError('generate.string max length is 1024', { diagnostics: [locOf(node)] });
+      const alphabet = values.length === 3 ? values[2] : DEFAULT_ALPHABET;
+      if (typeof alphabet !== 'string' || alphabet.length === 0)
+        throw new TestError('generate.string alphabet must be a non-empty string', { diagnostics: [locOf(node)] });
+      const chars = Array.from(alphabet);
+      const length = min + Math.floor(random() * (max - min + 1));
+      let text = '';
+      for (let index = 0; index < length; index += 1) text += chars[Math.floor(random() * chars.length)];
+      result = text;
+      break;
+    }
+    case 'boolean':
+      result = random() < 0.5;
+      break;
+    case 'pick': {
+      const valuesList = values[0];
+      if (!Array.isArray(valuesList) || valuesList.length === 0)
+        throw new TestError('generate.pick expects a non-empty array', { diagnostics: [locOf(node)] });
+      result = valuesList[Math.floor(random() * valuesList.length)];
+      break;
+    }
+  }
+  recordGenerated(scope, result);
+  return result;
+}
+
 /** Evaluate a test-language expression. */
 async function evaluate(node: any, scope: any): Promise<any> {
   switch (node.type) {
@@ -290,6 +1203,8 @@ async function evaluate(node: any, scope: any): Promise<any> {
     case 'String':
     case 'Boolean':
       return node.value;
+    case 'Null':
+      return null;
     case 'ArrayLiteral': {
       const items: any[] = [];
       for (const item of node.items) items.push(await evaluate(item, scope));
@@ -306,6 +1221,13 @@ async function evaluate(node: any, scope: any): Promise<any> {
       if (object == null || !(node.property in Object(object)))
         throw new TestError(`Value has no property ${JSON.stringify(node.property)}`, { diagnostics: [locOf(node)] });
       return object[node.property];
+    }
+    case 'Index': {
+      const object: any = await evaluate(node.object, scope);
+      const index: any = await evaluate(node.index, scope);
+      if (object == null || !(index in Object(object)))
+        throw new TestError(`Value has no index ${formatValue(index)}`, { diagnostics: [locOf(node)] });
+      return object[index];
     }
     case 'Unary': {
       const value = await evaluate(node.operand, scope);
@@ -329,6 +1251,7 @@ async function evaluateBinary(node: any, scope: any) {
 
   const left = await evaluate(node.left, scope);
   const right = await evaluate(node.right, scope);
+  if (node.op === '??') return isMissingValue(left) ? right : left;
   switch (node.op) {
     case '==':
     case '!=':
@@ -377,7 +1300,7 @@ async function callTestFunction(node: any, scope: any) {
       value: node.args[index] ? await evaluate(node.args[index], scope) : 0,
     });
   try {
-    await executeStatements(fn.body, local);
+    await executeBody(fn.body, local);
   } catch (signal) {
     if (signal instanceof ReturnSignal) return signal.value;
     throw signal;
@@ -389,6 +1312,7 @@ async function callTestFunction(node: any, scope: any) {
 async function evaluateCall(node: any, scope: any) {
   const segments = node.segments ?? String(node.name).split('.');
   if (segments[0] === 'state') return stateQuery(segments.slice(1), node, scope);
+  if (segments[0] === 'generate') return generateValue(segments.slice(1), node, scope);
 
   if (scope.functions.has(node.name)) return callTestFunction(node, scope);
   const catalog = await callCatalogBlock(node, scope);
@@ -529,6 +1453,8 @@ function resolveProcedure(node: any, scope: any) {
  */
 async function callProjectProcedure(node: any, scope: any) {
   const { target, procedure } = resolveProcedure(node, scope);
+  const fake = findTestFakeForCall(node, scope, 'procedure');
+  if (fake) return await callFakeExpression(node, fake, scope);
   const { vm } = scope;
   const blocks = target.blocks;
   if (!blocks?._blocks)
@@ -893,6 +1819,9 @@ async function callCatalogBlock(node: any, scope: any, { asStatement = false }: 
       diagnostics: [locOf(node)],
     });
 
+  const fake = findTestFakeForCall(node, scope, 'catalog');
+  if (fake) return { value: await callFakeExpression(node, fake, scope), kind: fake.resultKind };
+
   const { vm } = scope;
   const blocks = target?.blocks;
   if (!blocks?._blocks)
@@ -1071,6 +2000,14 @@ async function stateQuery(segments: any, node: any, scope: any) {
         });
       return (sprite as Record<string, any>)[property];
     }
+    case 'calls': {
+      const fake = findFakeByName(scope, args[0]);
+      return fake.calls.map((call: any[]) => call.map(cloneValue));
+    }
+    case 'callCount': {
+      const fake = findFakeByName(scope, args[0]);
+      return fake.calls.length;
+    }
     case 'broadcasted':
       return scope.broadcasts.has(String(args[0]));
     case 'errors':
@@ -1084,13 +2021,112 @@ async function stateQuery(segments: any, node: any, scope: any) {
   }
 }
 
-/** Run a list of test statements in order. */
+/** Run a list of test statements in order (for nested blocks). */
 async function executeStatements(statements: any, scope: any) {
-  for (const statement of statements) {
+  for (const statement of statements ?? []) {
     checkDeadline(scope);
     await executeStatement(statement, scope);
     if (scope.explicitFailure) throw new AssertionFailure(scope.explicitFailure);
   }
+}
+
+/** Reject return, defer or stopping actions inside a test cleanup body. */
+function validateTestCleanup(statements: any[]): void {
+  const visit = (statement: any) => {
+    if (!statement) return;
+    if (statement.type === 'Return')
+      throw new TestError('defer cleanup cannot contain `return`', { diagnostics: [locOf(statement)] });
+    if (statement.type === 'Defer')
+      throw new TestError('defer cleanup cannot contain another `defer`', {
+        diagnostics: [locOf(statement)],
+      });
+    if (
+      statement.type === 'BlockCall' &&
+      ['control.stop', 'control.deleteThisClone', 'reset'].includes((statement.segments ?? [statement.name]).join('.'))
+    ) {
+      throw new TestError(`defer cleanup cannot call ${statement.name}()`, {
+        diagnostics: [locOf(statement)],
+      });
+    }
+    if (statement.type === 'If') {
+      for (const item of statement.then ?? []) visit(item);
+      for (const item of statement.else ?? []) visit(item);
+    } else if (statement.type === 'BlockCall') {
+      for (const item of statement.body ?? []) visit(item);
+      for (const item of statement.else ?? []) visit(item);
+    } else if (statement.type === 'Match') {
+      for (const kase of statement.cases ?? []) for (const item of kase.body ?? []) visit(item);
+      for (const item of statement.else ?? []) visit(item);
+    } else if (['Repeat', 'While', 'Forever'].includes(statement.type)) {
+      for (const item of statement.body ?? []) visit(item);
+    }
+  };
+  for (const statement of statements ?? []) visit(statement);
+}
+
+/** Reject a nested defer anywhere outside the top level of a test/function body. */
+function validateNestedDefers(statements: any[]): void {
+  const visit = (statement: any) => {
+    if (!statement) return;
+    if (statement.type === 'Defer')
+      throw new TestError('defer must be directly inside a test or function body', {
+        diagnostics: [locOf(statement)],
+      });
+    if (statement.type === 'If') {
+      for (const item of statement.then ?? []) visit(item);
+      for (const item of statement.else ?? []) visit(item);
+    } else if (statement.type === 'BlockCall') {
+      for (const item of statement.body ?? []) visit(item);
+      for (const item of statement.else ?? []) visit(item);
+    } else if (statement.type === 'Match') {
+      for (const kase of statement.cases ?? []) for (const item of kase.body ?? []) visit(item);
+      for (const item of statement.else ?? []) visit(item);
+    } else if (['Repeat', 'While', 'Forever'].includes(statement.type)) {
+      for (const item of statement.body ?? []) visit(item);
+    }
+  };
+  for (const statement of statements ?? []) visit(statement);
+}
+
+/** Run a test/function body with its direct defers on normal and return exits. */
+async function executeBody(statements: any[], scope: any) {
+  const normal: any[] = [];
+  const cleanups: any[][] = [];
+  for (const statement of statements ?? []) {
+    if (statement.type === 'Defer') {
+      const cleanup = statement.body ?? [];
+      validateTestCleanup(cleanup);
+      cleanups.push(cleanup);
+    } else {
+      normal.push(statement);
+    }
+  }
+  validateNestedDefers(normal);
+  let returned: ReturnSignal | null = null;
+  try {
+    for (const statement of normal) {
+      checkDeadline(scope);
+      await executeStatement(statement, scope);
+      if (scope.explicitFailure) throw new AssertionFailure(scope.explicitFailure);
+    }
+  } catch (error) {
+    if (error instanceof ReturnSignal) returned = error;
+    else throw error;
+  }
+  for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+    await executeStatements(cleanups[index], scope);
+  }
+  if (returned) throw returned;
+}
+
+/** Constant value of one `match` case label. */
+function testMatchLabelValue(label: any): any {
+  if (label.type === 'Number' || label.type === 'String' || label.type === 'Boolean') return label.value;
+  if (label.type === 'Unary' && label.op === '-' && label.operand?.type === 'Number')
+    return -Number(label.operand.value);
+  throw new TestError('match case labels must be constant numbers, strings, or booleans', {
+    diagnostics: [locOf(label)],
+  });
 }
 
 /** Run one statement node. */
@@ -1147,6 +2183,26 @@ async function executeStatement(node: any, scope: any) {
         checkDeadline(scope);
         await executeStatements(node.body, scope);
       }
+    case 'Match': {
+      const labels: any[][] = node.cases.map((kase: any) => (kase.labels ?? []).map(testMatchLabelValue));
+      const value = await evaluate(node.value, scope);
+      for (let index = 0; index < node.cases.length; index += 1) {
+        const matched = labels[index].some((label: any) => compareValues(value, label) === 0);
+        if (matched) {
+          await executeStatements(node.cases[index].body ?? [], scope);
+          return;
+        }
+      }
+      if (node.else) await executeStatements(node.else, scope);
+      return;
+    }
+    case 'Defer':
+      throw new TestError('defer must be directly inside a test or function body', {
+        diagnostics: [locOf(node)],
+      });
+    case 'FakeDecl':
+      registerFake(node, scope);
+      return;
     case 'Return':
       throw new ReturnSignal(node.value ? await evaluate(node.value, scope) : 0);
     case 'Expect':
@@ -1265,6 +2321,7 @@ async function executeAction(node: any, scope: any) {
       scope.progress.ticks = 0;
       scope.broadcasts.clear();
       scope.capture.errors.length = 0;
+      for (const fake of scope.fakes.values()) fake.calls.length = 0;
       return;
     }
     case 'start':
@@ -1445,6 +2502,7 @@ async function runOneTestInVm({
   endpoint = null,
 }: any) {
   const started = performance.now();
+  const effectiveSeed = test.seed != null ? test.seed : seed;
   const promptHandler: (message: string) => string | Promise<string> = prompt ?? (() => '');
   let finished = false;
   let vm;
@@ -1464,7 +2522,10 @@ async function runOneTestInVm({
       status: 'error',
       durationMs: Math.round(performance.now() - started),
       ticks: 0,
-      seed,
+      seed: effectiveSeed,
+      generatorVersion: GENERATOR_VERSION,
+      generated: [],
+      generatedCount: 0,
       error: {
         name: error?.name ?? 'ProjectLoadError',
         message: `could not load the project: ${error?.message ?? String(error)}`,
@@ -1510,12 +2571,12 @@ async function runOneTestInVm({
     capture.errorSources.push(locateRuntimeError(sourceMap as SourceMap | null, runtime));
   };
   console.warn = (...args) => capture.warnings.push(args.map(String).join(' '));
-  Math.random = mulberry32(seed);
+  Math.random = mulberry32(effectiveSeed);
 
   const scope = createScope({
     vm,
     config,
-    seed,
+    seed: effectiveSeed,
     capture,
     catalog,
     sourceMap,
@@ -1524,7 +2585,14 @@ async function runOneTestInVm({
   });
   scope.promptHandler = promptHandler;
   scope.endpointClient = endpoint?.client ?? null;
+  scope.helperNames = new Set(
+    (helpers ?? []).filter((item: any) => item.type === 'FunctionDecl').map((item: any) => item.name),
+  );
   (scope as any).initial = snapshotVm(vm);
+  if (hasFakeDecl(test) || (helpers ?? []).some((item: any) => hasFakeDecl(item))) {
+    installCompiledFakeHook(scope);
+    installProcedureFakeWrapper(scope);
+  }
 
   const currentSource = () => locateRuntimeError(sourceMap as SourceMap | null, runtime);
   const failureFor = (name: string, line: string, source: any) => ({
@@ -1651,7 +2719,7 @@ async function runOneTestInVm({
   let failure: any = null;
   try {
     await executeStatements(helpers, scope);
-    await executeStatements(test.body, scope);
+    await executeBody(test.body, scope);
     if (scope.explicitFailure) throw new AssertionFailure(scope.explicitFailure);
     // Work that finished within the budget still passes; only a late
     // completion that skipped the per-statement check is a timeout.
@@ -1709,6 +2777,8 @@ async function runOneTestInVm({
     console.error = originalError;
     console.warn = originalWarn;
     Math.random = originalRandom;
+    restoreFakeWrappers(scope);
+    restoreCompiledFakeHook(scope);
     try {
       vm.stopAll();
     } catch {
@@ -1716,16 +2786,22 @@ async function runOneTestInVm({
     }
   }
 
-  return {
+  const outcome: any = {
     name: test.name,
     status,
     durationMs: Math.round(performance.now() - started),
     ticks: scope.progress.ticks,
-    seed,
+    seed: effectiveSeed,
+    generatorVersion: GENERATOR_VERSION,
     error: failure,
     prompts: scope.prompts,
     prints: capture.prints,
   };
+  if (status !== 'passed') {
+    outcome.generated = scope.generated.last.map(cloneValue);
+    outcome.generatedCount = scope.generated.count;
+  }
+  return outcome;
 }
 
 // ---------------------------------------------------------------------- driver
@@ -1816,6 +2892,7 @@ export async function runTests({
   const result: any = {
     dir: root,
     seed: config.seed,
+    generatorVersion: GENERATOR_VERSION,
     version: productVersion(),
     startTime: startDate.toISOString(),
     durationMs: 0,
@@ -1841,6 +2918,7 @@ export async function runTests({
     event: 'run-start',
     dir: root,
     seed: config.seed,
+    generatorVersion: GENERATOR_VERSION,
     version: result.version,
   });
 
@@ -1994,6 +3072,7 @@ export async function runTests({
         event: 'test-start',
         file: file.file,
         name: test.name,
+        seed: test.seed != null ? test.seed : config.seed,
         status: 'running',
       });
       let outcome;
@@ -2031,7 +3110,10 @@ export async function runTests({
           status: 'error',
           durationMs: 0,
           ticks: 0,
-          seed: config.seed,
+          seed: test.seed != null ? test.seed : config.seed,
+          generatorVersion: GENERATOR_VERSION,
+          generated: [],
+          generatedCount: 0,
           error: {
             name: error?.name ?? 'Error',
             message: error?.message ?? String(error),

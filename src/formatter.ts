@@ -22,21 +22,22 @@ const INDENT = '    ';
 /** Binding strength of binary operators; larger binds tighter. */
 const PRECEDENCE: Record<string, number> = {
   or: 1,
-  and: 2,
-  '==': 3,
-  '!=': 3,
-  '<': 3,
-  '<=': 3,
-  '>': 3,
-  '>=': 3,
-  '+': 4,
-  '-': 4,
-  '*': 5,
-  '/': 5,
-  '%': 5,
+  '??': 2,
+  and: 3,
+  '==': 4,
+  '!=': 4,
+  '<': 4,
+  '<=': 4,
+  '>': 4,
+  '>=': 4,
+  '+': 5,
+  '-': 5,
+  '*': 6,
+  '/': 6,
+  '%': 6,
 };
 
-const UNARY_PRECEDENCE = 6;
+const UNARY_PRECEDENCE = 7;
 
 function escapeString(value: unknown): string {
   return String(value)
@@ -352,9 +353,23 @@ class Formatter {
         this.out.push(`${pad}}`);
         return;
       case 'TestDecl':
-        this.out.push(`${pad}test ${stringLiteral(node.name)} {`);
+        this.out.push(`${pad}test ${stringLiteral(node.name)}${node.seed != null ? ` with seed ${node.seed}` : ''} {`);
         this.renderNodeBody(node, indent);
         this.out.push(`${pad}}`);
+        return;
+      case 'FakeDecl': {
+        const params = node.params.join(', ');
+        const returns = node.returns ? ` returns ${renderExpression(node.returns)}` : '';
+        this.out.push(`${pad}fake ${node.name}(${params})${returns};`);
+        return;
+      }
+      case 'Defer':
+        this.out.push(`${pad}defer {`);
+        this.renderNodeBody(node, indent);
+        this.out.push(`${pad}}`);
+        return;
+      case 'Match':
+        this.renderMatch(node, indent);
         return;
       case 'Expect':
         this.out.push(
@@ -447,6 +462,34 @@ class Formatter {
     const elseClose = this.matchBrace(elseOpen);
     this.out.push(`${pad}} else {`);
     this.renderBody(node.else, indent + 1, elseClose);
+    this.out.push(`${pad}}`);
+  }
+
+  renderMatch(node: Node, indent: number): void {
+    const pad = INDENT.repeat(indent);
+    const casePad = INDENT.repeat(indent + 1);
+    this.out.push(`${pad}match ${renderExpression(node.value)} {`);
+    for (const kase of node.cases) {
+      this.flush(this.tokenIndexOf(kase.loc), indent + 1);
+      const labels = kase.labels.map((label: Node) => renderExpression(label)).join(', ');
+      this.out.push(`${casePad}case ${labels} {`);
+      const span = this.bodySpan(kase);
+      this.renderBody(kase.body, indent + 2, span.close);
+      this.out.push(`${casePad}}`);
+    }
+    const outer = this.bodySpan(node);
+    if (node.else) {
+      const lastSpan = node.cases.length ? this.bodySpan(node.cases[node.cases.length - 1]) : null;
+      const elseStart = lastSpan ? lastSpan.close + 1 : outer.open + 1;
+      const elseIndex = this.findToken(elseStart, 'else');
+      const elseOpen = this.findToken(elseIndex + 1, '{');
+      const elseClose = this.matchBrace(elseOpen);
+      this.flush(elseIndex, indent + 1);
+      this.out.push(`${casePad}else {`);
+      this.renderBody(node.else, indent + 2, elseClose);
+      this.out.push(`${casePad}}`);
+    }
+    this.flush(outer.close, indent);
     this.out.push(`${pad}}`);
   }
 

@@ -127,6 +127,7 @@ class Context {
   bodyItems: Node[] = [];
   targetName = '';
   sprite?: Node;
+  defaultHelper: string | null = null;
 
   constructor(compiler: Compiler, target: ProjectTarget, isStage: boolean) {
     this.compiler = compiler;
@@ -263,6 +264,8 @@ export class Compiler {
   assetDependencyMap: Map<string, AssetDependency>;
   sourceMap: SourceMap;
   currentLoc: any;
+  deferScopes: Node[][][];
+  tempCounter: number;
   recordTiming: ((stage: string, durationMs: number, target?: string) => void) | null;
   ctx!: Context;
   stageContext!: Context;
@@ -333,6 +336,8 @@ export class Compiler {
     this.assetDependencyMap = new Map();
     this.sourceMap = createSourceMap();
     this.currentLoc = null;
+    this.deferScopes = [];
+    this.tempCounter = 0;
     this.recordTiming = recordTiming ?? null;
   }
 
@@ -483,6 +488,8 @@ export class Compiler {
     const scope = isStage ? 'stage' : `sprite:${targetName}`;
 
     this.setTargetScope(scope, true);
+    this.tempCounter = 0;
+    this.deferScopes = [];
     this.sourceMap = createSourceMap();
     this.currentLoc = null;
     this.requiredExtensions = new Map();
@@ -1033,7 +1040,7 @@ export class Compiler {
     this.attachNodeComments(ctx, decl, id);
     // re-parent any inputs that referenced this hat
     this.reparentInputs(ctx, id, inputs);
-    const first = this.newStack(ctx, decl.body, id);
+    const first = this.emitBodyWithDefers(ctx, decl.body, id);
     if (first) ctx.target.blocks[id].next = first;
     return id;
   }
@@ -1087,9 +1094,12 @@ export class Compiler {
     const scope = new Map();
     for (const param of fn.params) scope.set(param.name, param);
     ctx.paramScopes.push(scope);
-    const first = this.newStack(ctx, decl.body, defId);
-    ctx.paramScopes.pop();
-    if (first) ctx.target.blocks[defId].next = first;
+    try {
+      const first = this.emitBodyWithDefers(ctx, decl.body, defId);
+      if (first) ctx.target.blocks[defId].next = first;
+    } finally {
+      ctx.paramScopes.pop();
+    }
   }
 
   // ------------------------------------------------------------- comments
@@ -1199,9 +1209,10 @@ export class Compiler {
     let first = null;
     let prev = null;
     for (const statement of statements) {
-      if (prev != null && this.blockEndsScript(ctx, prev)) {
+      const prevTail = prev != null ? this.lastStackBlock(ctx, prev) : null;
+      if (prevTail != null && this.blockEndsScript(ctx, prevTail)) {
         this.fail(
-          `No statements can follow ${this.terminalDescription(ctx, prev)}; ` +
+          `No statements can follow ${this.terminalDescription(ctx, prevTail)}; ` +
             'nothing can connect below a block that ends the script',
           statement.loc,
         );
@@ -1219,12 +1230,245 @@ export class Compiler {
         first = id;
         ctx.target.blocks[id].parent = parentId;
       } else {
-        ctx.target.blocks[prev].next = id;
-        ctx.target.blocks[id].parent = prev;
+        const tail = this.lastStackBlock(ctx, prev as string);
+        ctx.target.blocks[tail].next = id;
+        ctx.target.blocks[id].parent = tail;
       }
       prev = id;
     }
     return first;
+  }
+
+  /** Last block in a top-level next chain. */
+  lastStackBlock(ctx: Context, first: string): string {
+    let last = first;
+    const seen = new Set<string>();
+    while (ctx.target.blocks[last]?.next && !seen.has(last)) {
+      seen.add(last);
+      last = ctx.target.blocks[last].next as string;
+    }
+    return last;
+  }
+
+  /** Private target variable used for lowering control-flow values. */
+  createTempVar(ctx: Context, label: string): { name: string; id: string } {
+    let name: string;
+    const taken = (candidate: string) =>
+      ctx.vars.has(candidate) ||
+      ctx.lists.has(candidate) ||
+      this.globals.has(candidate) ||
+      Object.values(ctx.target.variables).some((entry: any) => Array.isArray(entry) && entry[0] === candidate);
+    do {
+      this.tempCounter += 1;
+      name = `__fx_${label}_${this.tempCounter}`;
+    } while (taken(name));
+    const id = this.newVarId(this.targetScope || 'stage', 'var', name);
+    if (Object.hasOwn(ctx.target.variables, id) || Object.hasOwn(ctx.target.lists, id))
+      this.fail(`Generated temporary variable id collision for ${name}`);
+    ctx.target.variables[id] = [name, 0];
+    return { name, id };
+  }
+
+  /** Statements for a set of defers, newest first. */
+  cleanupStatements(cleanups: Node[][]): Node[] {
+    const out: Node[] = [];
+    for (let index = cleanups.length - 1; index >= 0; index -= 1) out.push(...(cleanups[index] ?? []));
+    return out;
+  }
+
+  /** Reject cleanup constructs that would stop or redirect the script. */
+  validateDeferCleanup(ctx: Context, statements: Node[], rootLoc: any): void {
+    const visit = (statement: any) => {
+      if (!statement) return;
+      if (statement.type === 'Return') this.fail('defer cleanup cannot contain `return`', statement.loc ?? rootLoc);
+      if (statement.type === 'Defer')
+        this.fail('defer cleanup cannot contain another `defer`', statement.loc ?? rootLoc);
+      if (statement.type === 'BlockCall' && ['control.stop', 'control.deleteThisClone'].includes(statement.name))
+        this.fail(`defer cleanup cannot call ${statement.name}()`, statement.loc ?? rootLoc);
+      if (statement.type === 'If') {
+        for (const item of statement.then ?? []) visit(item);
+        for (const item of statement.else ?? []) visit(item);
+      } else if (['Repeat', 'While', 'Forever', 'BlockCall', 'Match'].includes(statement.type)) {
+        if (statement.type === 'BlockCall') {
+          for (const item of statement.body ?? []) visit(item);
+          for (const item of statement.else ?? []) visit(item);
+        } else if (statement.type === 'Match') {
+          for (const kase of statement.cases ?? []) for (const item of kase.body ?? []) visit(item);
+          for (const item of statement.else ?? []) visit(item);
+        } else {
+          for (const item of statement.body ?? []) visit(item);
+        }
+      }
+    };
+    for (const statement of statements ?? []) visit(statement);
+    void ctx;
+  }
+
+  /** Separate direct defers from normal statements in a script or function. */
+  extractDefers(ctx: Context, statements: Node[]): { statements: Node[]; cleanups: Node[][] } {
+    const normal: Node[] = [];
+    const cleanups: Node[][] = [];
+    for (const statement of statements ?? []) {
+      if (statement.type === 'Defer') {
+        this.validateDeferCleanup(ctx, statement.body ?? [], statement.loc);
+        cleanups.push(statement.body ?? []);
+      } else {
+        normal.push(statement);
+      }
+    }
+    return { statements: normal, cleanups };
+  }
+
+  appendCleanups(ctx: Context, first: string | null, parentId: string | null, cleanups: Node[][]): string | null {
+    const cleanup = this.cleanupStatements(cleanups);
+    if (cleanup.length === 0) return first;
+    const last = first ? this.lastStackBlock(ctx, first) : null;
+    if (last && this.blockEndsScript(ctx, last)) return first;
+    this.deferScopes.push([]);
+    try {
+      const tailFirst = this.newStack(ctx, cleanup, last ?? parentId);
+      if (!tailFirst) return first;
+      if (last) {
+        ctx.target.blocks[last].next = tailFirst;
+        ctx.target.blocks[tailFirst].parent = last;
+        return first;
+      }
+      return tailFirst;
+    } finally {
+      this.deferScopes.pop();
+    }
+  }
+
+  /** Compile a script/function body with its direct defer cleanup. */
+  emitBodyWithDefers(ctx: Context, body: Node[], parentId: string | null): string | null {
+    const { statements, cleanups } = this.extractDefers(ctx, body);
+    this.deferScopes.push(cleanups);
+    try {
+      const first = this.newStack(ctx, statements, parentId);
+      return this.appendCleanups(ctx, first, parentId, cleanups);
+    } finally {
+      this.deferScopes.pop();
+    }
+  }
+
+  matchLabelNode(node: Node, loc: any): Node {
+    if (node.type === 'Number' || node.type === 'String' || node.type === 'Boolean') return node;
+    if (node.type === 'Unary' && node.op === '-' && node.operand?.type === 'Number')
+      return { type: 'Number', value: -Number(node.operand.value), loc: node.loc ?? loc };
+    this.fail('match case labels must be constant numbers, strings, or booleans', node.loc ?? loc);
+  }
+
+  buildMatchCases(ctx: Context, node: Node, temp: { name: string; id: string }, index: number): string {
+    const kase = node.cases[index];
+    const last = index === node.cases.length - 1;
+    const hasElse = node.else != null;
+    const alternate = !last || hasElse;
+    const id = this.addBlock(ctx, {
+      opcode: alternate ? 'control_if_else' : 'control_if',
+      loc: kase.loc,
+    });
+    const tempExpr = {
+      type: 'Identifier',
+      name: temp.name,
+      segments: [temp.name],
+      loc: kase.loc,
+    };
+    let cond: Node | null = null;
+    for (const label of kase.labels ?? []) {
+      const literal = this.matchLabelNode(label, kase.loc);
+      const eq: Node = { type: 'Binary', op: '==', left: tempExpr, right: literal, loc: label.loc ?? kase.loc };
+      cond = cond ? { type: 'Binary', op: 'or', left: cond, right: eq, loc: label.loc ?? kase.loc } : eq;
+    }
+    ctx.target.blocks[id].inputs.CONDITION = this.booleanInput(ctx, cond, id);
+    const thenFirst = this.newStack(ctx, kase.body ?? [], id);
+    if (thenFirst) ctx.target.blocks[id].inputs.SUBSTACK = [2, thenFirst];
+    if (!last) {
+      const next = this.buildMatchCases(ctx, node, temp, index + 1);
+      ctx.target.blocks[id].inputs.SUBSTACK2 = [2, next];
+      ctx.target.blocks[next].parent = id;
+    } else if (hasElse) {
+      const elseFirst = this.newStack(ctx, node.else ?? [], id);
+      if (elseFirst) ctx.target.blocks[id].inputs.SUBSTACK2 = [2, elseFirst];
+    }
+    return id;
+  }
+
+  compileMatch(ctx: Context, node: Node): string {
+    const temp = this.createTempVar(ctx, 'match');
+    const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+    ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+    ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+    this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+    ctx.vars.set(temp.name, { kind: 'var', id: temp.id, name: temp.name, value: 0 });
+    let chain: string;
+    try {
+      chain = this.buildMatchCases(ctx, node, temp, 0);
+    } finally {
+      ctx.vars.delete(temp.name);
+    }
+    ctx.target.blocks[setBlock].next = chain;
+    ctx.target.blocks[chain].parent = setBlock;
+    return setBlock;
+  }
+
+  /** Lazily add the private helper used by `??`. */
+  defaultHelperName(ctx: Context, loc: any): string {
+    if (ctx.defaultHelper) return ctx.defaultHelper;
+    let name = '__fx_default';
+    let suffix = 1;
+    while (ctx.funcs.has(name)) {
+      suffix += 1;
+      name = `__fx_default_${suffix}`;
+    }
+    const idNode = (value: string): Node => ({
+      type: 'Identifier',
+      name: value,
+      segments: [value],
+      loc,
+    });
+    const decl: Node = {
+      type: 'FunctionDecl',
+      name,
+      params: [
+        { name: 'value', boolean: false, type: null, loc },
+        { name: 'fallback', boolean: false, type: null, loc },
+      ],
+      returns: true,
+      warp: true,
+      body: [
+        {
+          type: 'If',
+          cond: {
+            type: 'Binary',
+            op: '>',
+            left: {
+              type: 'Call',
+              name: 'operators.length',
+              segments: ['operators', 'length'],
+              args: [idNode('value')],
+              loc,
+            },
+            right: { type: 'Number', value: 0, loc },
+            loc,
+          },
+          then: [{ type: 'Return', value: idNode('value'), loc }],
+          else: null,
+          loc,
+        },
+        { type: 'Return', value: idNode('fallback'), loc },
+      ],
+      loc,
+    };
+    const savedDefers = this.deferScopes;
+    this.deferScopes = [];
+    try {
+      this.declareFunction(ctx, decl);
+      this.emitFunction(ctx, decl);
+    } finally {
+      this.deferScopes = savedDefers;
+    }
+    ctx.defaultHelper = name;
+    return name;
   }
 
   /**
@@ -1271,6 +1515,14 @@ export class Compiler {
           return this.compileAssign(ctx, node);
         case 'If':
           return this.compileIf(ctx, node);
+        case 'Match':
+          return this.compileMatch(ctx, node);
+        case 'Defer':
+          this.fail('defer must be directly inside a script or function body', node.loc);
+          break;
+        case 'FakeDecl':
+          this.fail('fake is only valid in test files', node.loc);
+          break;
         case 'Repeat':
           return this.compileRepeat(ctx, node);
         case 'While':
@@ -1473,11 +1725,58 @@ export class Compiler {
   }
 
   compileReturn(ctx: Context, node: any): any {
-    const id = this.addBlock(ctx, { opcode: 'procedures_return' });
-    ctx.target.blocks[id].inputs.return = node.value
-      ? this.buildInputForSpec({ type: 'any' }, node.value, id)
-      : [1, [10, '']];
-    return id;
+    const scope = this.deferScopes[this.deferScopes.length - 1];
+    const cleanups = scope && scope.length ? scope : [];
+    if (cleanups.length === 0) {
+      const id = this.addBlock(ctx, { opcode: 'procedures_return' });
+      ctx.target.blocks[id].inputs.return = node.value
+        ? this.buildInputForSpec({ type: 'any' }, node.value, id)
+        : [1, [10, '']];
+      return id;
+    }
+
+    let first: string | null = null;
+    let last: string | null = null;
+    let returnInput: any = [1, [10, '']];
+    if (node.value) {
+      const temp = this.createTempVar(ctx, 'return');
+      const setBlock = this.addBlock(ctx, { opcode: 'data_setvariableto', loc: node.loc });
+      ctx.target.blocks[setBlock].fields = { VARIABLE: [temp.name, temp.id] };
+      ctx.target.blocks[setBlock].inputs.VALUE = this.buildInputForSpec({ type: 'any' }, node.value, setBlock);
+      this.reparentInputs(ctx, setBlock, ctx.target.blocks[setBlock].inputs);
+      first = setBlock;
+      last = setBlock;
+      returnInput = [3, [12, temp.name, temp.id], [10, '']];
+    }
+
+    const cleanup = this.cleanupStatements(cleanups);
+    if (cleanup.length) {
+      this.deferScopes.push([]);
+      try {
+        const cleanupFirst = this.newStack(ctx, cleanup, last);
+        if (cleanupFirst) {
+          if (last) {
+            ctx.target.blocks[last].next = cleanupFirst;
+            ctx.target.blocks[cleanupFirst].parent = last;
+          } else {
+            first = cleanupFirst;
+          }
+          last = this.lastStackBlock(ctx, cleanupFirst);
+        }
+      } finally {
+        this.deferScopes.pop();
+      }
+    }
+
+    const retId = this.addBlock(ctx, { opcode: 'procedures_return', loc: node.loc });
+    ctx.target.blocks[retId].inputs.return = returnInput;
+    if (last) {
+      ctx.target.blocks[last].next = retId;
+      ctx.target.blocks[retId].parent = last;
+    } else {
+      first = retId;
+    }
+    return first as string;
   }
 
   // -------------------------------------------------------- call dispatch
@@ -2274,6 +2573,21 @@ export class Compiler {
 
   emitBinary(ctx: Context, node: Node): any {
     switch (node.op) {
+      case '??': {
+        const helper = this.defaultHelperName(ctx, node.loc);
+        const result = this.emitCall(
+          ctx,
+          {
+            type: 'Call',
+            name: helper,
+            segments: [helper],
+            args: [node.left, node.right],
+            loc: node.loc,
+          },
+          null,
+        );
+        return { k: 'block', id: result.id, kind: 'reporter' };
+      }
       case 'and':
         return {
           k: 'block',
